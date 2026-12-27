@@ -360,3 +360,63 @@ fn wolves_are_tamed_with_bones_sit_follow_and_wear_collars() {
     assert_eq!((m.tamed, m.owner, m.collar), (true, Some(uuid), 11));
     server.stop();
 }
+
+#[test]
+fn wild_wolves_hunt_their_prey_and_tamed_ones_only_skeletons() {
+    let server = server();
+    let _alice = join(&server, "Alice");
+    let wolf = spawn(&server, "minecraft:wolf", Vec3::new(4.5, -60.0, 0.5));
+    let target = |server: &paper_server::RunningServer| mob(server, wolf, |m| m.brain.target);
+    let gone = |server: &paper_server::RunningServer, id: i32| {
+        server
+            .handle
+            .run(move |s| {
+                s.worlds[0].entities.get_mut(&id).unwrap().removed = true;
+                if let Some(m) = s.worlds[0].entities.get_mut(&wolf).and_then(|e| e.mob_mut()) {
+                    m.brain.target = None;
+                    m.living.health = m.living.max_health;
+                }
+            })
+            .unwrap();
+        wait_until("it to be gone", TIMEOUT, || position(server, id).is_none());
+    };
+    // Cows and grown turtles are nothing to it.
+    let cow = spawn(&server, "minecraft:cow", Vec3::new(8.5, -60.0, 0.5));
+    let turtle = spawn(&server, "minecraft:turtle", Vec3::new(4.5, -60.0, 4.5));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(target(&server), None);
+    gone(&server, cow);
+    gone(&server, turtle);
+    // A sheep it chases down and bites.
+    let sheep = spawn(&server, "minecraft:sheep", Vec3::new(10.5, -60.0, 0.5));
+    wait_until("the wolf to go for the sheep", TIMEOUT, || target(&server) == Some(sheep));
+    wait_until("the wolf to bite", TIMEOUT, || server.handle.run(move |s| s.worlds[0].entities.get(&sheep).and_then(|e| e.mob()).is_none_or(|m| m.living.health < m.living.max_health)).unwrap());
+    if position(&server, sheep).is_some() {
+        gone(&server, sheep);
+    }
+    for prey in ["minecraft:rabbit", "minecraft:fox", "minecraft:turtle", "minecraft:skeleton"] {
+        let at = position(&server, wolf).unwrap();
+        let id = spawn(&server, prey, Vec3::new(at.x + 5.0, -60.0, at.z));
+        if prey == "minecraft:turtle" {
+            server
+                .handle
+                .run(move |s| {
+                    let m = s.worlds[0].entities.get_mut(&id).unwrap().mob_mut().unwrap();
+                    (m.baby, m.age) = (true, -24000);
+                })
+                .unwrap();
+        }
+        wait_until(prey, TIMEOUT, || target(&server) == Some(id));
+        gone(&server, id);
+    }
+    // Tamed, it leaves sheep alone but not skeletons.
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&wolf).unwrap().mob_mut().unwrap().tamed = true).unwrap();
+    let at = position(&server, wolf).unwrap();
+    let sheep = spawn(&server, "minecraft:sheep", Vec3::new(at.x + 3.0, -60.0, at.z));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(target(&server), None);
+    let skeleton = spawn(&server, "minecraft:stray", Vec3::new(at.x - 5.0, -60.0, at.z));
+    wait_until("the tamed wolf to go for the stray", TIMEOUT, || target(&server) == Some(skeleton));
+    gone(&server, sheep);
+    server.stop();
+}

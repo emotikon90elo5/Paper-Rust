@@ -3,13 +3,16 @@
 //! (teleporting when far behind), heal from their food, wear dyed collars (wolves and cats)
 //! and wolf armour, and wolves defend their owner and attack what the owner attacks.
 //!
+//! Wild wolves hunt sheep, rabbits, foxes and baby turtles on land, and all wolves skeletons.
+//!
 //! What is not here: cats lying on beds and bringing gifts, parrots on shoulders and
-//! dancing, and wild wolves hunting.
+//! dancing.
 
-use super::survival::category;
+use super::survival::{self, category, Fluid};
 use super::Server;
 use crate::config::GameMode;
-use crate::world::entity::Vec3;
+use crate::world::entity::{Aabb, Entity, Vec3};
+use crate::world::World;
 use paper_data::items;
 use paper_protocol::types::ItemStack;
 use rand::Rng;
@@ -45,6 +48,39 @@ fn follow_distances(name: &str) -> (f64, f64) {
         "minecraft:parrot" => (5.0, 1.0),
         _ => (10.0, 2.0),
     }
+}
+
+/// Which of a wolf's hunting goals an animal is for, in the order of their priorities:
+/// sheep, rabbits and foxes (`Wolf.PREY_SELECTOR`), then baby turtles on land
+/// (`Turtle.BABY_ON_LAND_SELECTOR`), both only for untamed wolves, then skeletons
+/// (`AbstractSkeleton`, not skeleton horses) for every wolf.
+fn prey_goal(w: &World, e: &Entity, tamed: bool) -> Option<usize> {
+    let goal = match e.info.name.as_str() {
+        "minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox" => 0,
+        "minecraft:turtle" if e.mob()?.baby && !survival::box_in_fluid(w, &e.bounding_box(), Fluid::Water) => 1,
+        "minecraft:skeleton" | "minecraft:stray" | "minecraft:wither_skeleton" | "minecraft:bogged" | "minecraft:parched" => 2,
+        _ => return None,
+    };
+    (goal == 2 || !tamed).then_some(goal)
+}
+
+/// What the wolf `id` would go for now (`NearestAttackableTargetGoal`,
+/// `NonTameRandomTargetGoal`): the nearest animal in sight within `range` (and about four
+/// blocks up or down) of its goal of highest priority.
+pub(super) fn wolf_prey(w: &World, id: i32, tamed: bool, range: f64) -> Option<i32> {
+    let wolf = w.entities.get(&id)?;
+    let (pos, eye) = (wolf.pos, wolf.eye_pos());
+    let area: Aabb = wolf.bounding_box().inflate(range, 4.0, range);
+    w.entities_in(&area)
+        .into_iter()
+        .filter_map(|other| {
+            let o = w.entities.get(&other).filter(|o| other != id && o.is_alive() && !o.flags.invulnerable && o.bounding_box().intersects(&area))?;
+            let goal = prey_goal(w, o, tamed)?;
+            let d = o.pos.distance_squared(pos);
+            (d <= range * range && super::combat::clip_blocks(w, eye, o.eye_pos()).is_none()).then_some((goal, d, other))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map(|(.., other)| other)
 }
 
 impl Server {
