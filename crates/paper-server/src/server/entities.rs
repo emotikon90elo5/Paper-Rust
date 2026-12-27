@@ -219,17 +219,35 @@ impl Server {
         false
     }
 
+    /// Where items a player drops come out: its world, and a little below its eyes.
+    pub(super) fn drop_place(&self, id: i32) -> Option<(usize, Vec3)> {
+        self.players.get(&id).map(|p| (p.world, Vec3::new(p.loc.x, p.loc.y + p.eye_height() - 0.3, p.loc.z)))
+    }
+
+    /// [`Self::player_drop`] for one of several stacks: if plugins made the player leave since
+    /// `place` was worked out (`drop_place`), the stack falls there instead of being lost.
+    pub(super) fn player_drop_from(&mut self, id: i32, place: Option<(usize, Vec3)>, stack: Slot, thrown: bool) {
+        if self.players.contains_key(&id) {
+            self.player_drop(id, stack, thrown);
+        } else if let Some((world, at)) = place {
+            self.spawn_item(world, at, stack, Vec3::new(0.0, 0.2, 0.0), 40);
+        }
+    }
+
     /// The item a player throws (Q, or dropping from the inventory screen).
     pub fn player_drop(&mut self, id: i32, stack: Slot, thrown: bool) {
+        let place = self.drop_place(id);
         if let Some(s) = stack.0.as_ref().filter(|_| thrown) {
             if let Some(name) = items::get(s.item as u32).map(|i| i.name) {
                 self.award_stat(id, "minecraft:dropped", name, s.count);
             }
             self.award_stat(id, super::stats::CUSTOM, "minecraft:drop", 1);
         }
-        let Some(player) = self.players.get(&id) else { return };
-        let world = player.world;
-        let eye = Vec3::new(player.loc.x, player.loc.y + player.eye_height() - 0.3, player.loc.z);
+        let Some((world, eye)) = self.drop_place(id) else {
+            // Gone since a plugin saw the statistics change.
+            return self.player_drop_from(id, place, stack, thrown);
+        };
+        let player = &self.players[&id];
         let mut rng = rand::thread_rng();
         let vel = if thrown {
             let (yaw, pitch) = ((player.loc.yaw as f64).to_radians(), (player.loc.pitch as f64).to_radians());
@@ -249,8 +267,9 @@ impl Server {
             }
             // Plugin hook: PlayerDropItemEvent, then the item spawns as any other
             // (`ItemSpawnEvent`; refused, it is lost). A cancelled drop goes back to the player
-            // (the held slot first, as CraftBukkit does), or stays dropped if it cannot.
-            if crate::plugins::events::on_drop_item(self, id, item, &stack) {
+            // (the held slot first, as CraftBukkit does), or stays dropped if it cannot (or if
+            // the player left meanwhile).
+            if crate::plugins::events::on_drop_item(self, id, item, &stack) || !self.players.contains_key(&id) {
                 self.keep_spawned_item(world, item);
             } else {
                 let Some(e) = self.worlds[world].entities.get_mut(&item) else { return };
@@ -736,9 +755,14 @@ impl Server {
             if !crate::plugins::events::on_item_merge(self, world, absorb, keep) {
                 continue;
             }
-            let absorbed = match &self.worlds[world].entities[&absorb].kind {
-                EntityKind::Item { stack: Slot(Some(s)), .. } => s.count,
-                _ => 0,
+            // Listeners may have changed either item, or taken it away.
+            let now = |id: i32| match self.worlds[world].entities.get(&id).filter(|e| !e.removed).map(|e| &e.kind) {
+                Some(EntityKind::Item { stack: Slot(Some(s)), .. }) => Some(s),
+                _ => None,
+            };
+            let absorbed = match (now(keep), now(absorb)) {
+                (Some(k), Some(a)) if same_item(k, a) && k.count + a.count <= max_stack(k) => a.count,
+                _ => continue,
             };
             if let Some(EntityKind::Item { stack: Slot(Some(s)), pickup_delay, .. }) = self.worlds[world].entities.get_mut(&keep).map(|e| &mut e.kind) {
                 s.count += absorbed;
@@ -777,13 +801,20 @@ impl Server {
                 if !crate::plugins::events::on_pickup_item(self, player, world, item, &stack) {
                     continue;
                 }
+                // Listeners may have changed the item or taken it away, or sent the player away.
+                if self.players.get(&player).is_none_or(|p| p.world != world || p.dead) {
+                    break;
+                }
+                let Some(e) = self.worlds[world].entities.get(&item).filter(|e| !e.removed) else { continue };
+                let EntityKind::Item { stack: Slot(Some(stack)), pickup_delay, owner, .. } = &e.kind else { continue };
+                if *pickup_delay > 0 || owner.is_some_and(|o| o != uuid) {
+                    continue;
+                }
+                let stack = stack.clone();
                 let left = self.add_to_inventory(player, &stack);
                 let taken = stack.count - left;
                 if taken <= 0 {
                     continue;
-                }
-                if let Some(name) = items::get(stack.item as u32).map(|i| i.name) {
-                    self.award_stat(player, "minecraft:picked_up", name, taken);
                 }
                 let packet = play::TakeItemEntity { collected_id: VarInt(item), collector_id: VarInt(player), count: VarInt(taken) };
                 let mut viewers: crate::world::FastSet<i32> = self.worlds[world].entities.get(&item).map(|e| e.viewers.clone()).unwrap_or_default();
@@ -803,6 +834,10 @@ impl Server {
                     } else {
                         e.removed = true;
                     }
+                }
+                // Last: plugins see the statistics change.
+                if let Some(name) = items::get(stack.item as u32).map(|i| i.name) {
+                    self.award_stat(player, "minecraft:picked_up", name, taken);
                 }
             }
         }

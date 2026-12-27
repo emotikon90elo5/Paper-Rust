@@ -16,7 +16,8 @@ pub enum SlotKind {
     Normal,
     /// A crafting result: items can only be taken.
     CraftResult,
-    /// A furnace output: items can only be taken.
+    /// A furnace output, or the result of a trade or workstation (which has to be paid for, see
+    /// `Menu::is_paid_result`): items can only be taken.
     Output,
     /// Armour: only items equippable in this slot, one at a time.
     Armor(&'static str),
@@ -295,6 +296,34 @@ fn take(slot: &mut Slot, count: i32) -> Slot {
     Slot(Some(out))
 }
 
+/// Puts `out`, the whole result of a trade or workstation, where a click takes it: onto the
+/// cursor (mode 0), into the inventory (1), into an empty hotbar slot (2) or out of the window
+/// (4, into `dropped`). False, with nothing changed, if it has no room there.
+pub(super) fn place_result(layout: &Layout, slots: &mut Vec<Slot>, carried: &mut Slot, out: &ItemStack, mode: i32, button: i8, dropped: &mut Vec<Slot>) -> bool {
+    match mode {
+        0 => match &mut carried.0 {
+            None => *carried = Slot(Some(out.clone())),
+            Some(c) if same_item(c, out) && c.count + out.count <= max_stack(c) => c.count += out.count,
+            Some(_) => return false,
+        },
+        1 => {
+            let mut drag = Drag::default();
+            let mut menu = Menu { layout, slots, carried, recipes: None, creative: false, drag: &mut drag };
+            return menu.move_whole(&Slot(Some(out.clone())), layout.main.start..layout.hotbar.end, true);
+        }
+        2 => {
+            let target = layout.hotbar.start + button.max(0) as usize;
+            if !(0..9).contains(&button) || !slots[target].is_empty() {
+                return false;
+            }
+            slots[target] = Slot(Some(out.clone()));
+        }
+        4 if carried.is_empty() => dropped.push(Slot(Some(out.clone()))),
+        _ => return false,
+    }
+    true
+}
+
 impl Menu<'_> {
     fn may_place(&self, index: usize, item: &Slot) -> bool {
         let Some(stack) = item.0.as_ref() else { return true };
@@ -328,6 +357,12 @@ impl Menu<'_> {
         matches!(self.layout.kinds[index], SlotKind::CraftResult)
     }
 
+    /// Whether taking from this slot costs something: it is taken whole, or not at all, and
+    /// never gathered by a double click. (What a furnace made is paid for already.)
+    fn is_paid_result(&self, index: usize) -> bool {
+        self.is_result(index) || self.layout.kinds[index] == SlotKind::Output && self.layout.kind != MenuShape::Furnace
+    }
+
     /// Refreshes the crafting result from the grid.
     pub fn update_result(&mut self) {
         let Some((result, grid, size)) = self.layout.crafting.clone() else { return };
@@ -345,20 +380,34 @@ impl Menu<'_> {
             if let Some(rem) = remainder {
                 if self.slots[i].is_empty() {
                     self.slots[i] = rem;
-                } else if !self.add_to_player(&rem) {
-                    dropped.push(rem);
+                } else {
+                    let left = self.add_to_player(rem);
+                    if !left.is_empty() {
+                        dropped.push(left);
+                    }
                 }
             }
         }
         self.update_result();
     }
 
-    /// Adds a stack to the player's slots of the menu; false if it did not fit.
-    fn add_to_player(&mut self, item: &Slot) -> bool {
-        let mut item = item.clone();
+    /// Adds a stack to the player's slots of the menu; returns what did not fit.
+    fn add_to_player(&mut self, mut item: Slot) -> Slot {
         let (main, hotbar) = (self.layout.main.clone(), self.layout.hotbar.clone());
         self.move_into(&mut item, main.start..hotbar.end, true);
-        item.is_empty()
+        item
+    }
+
+    /// [`Self::move_into`] for a stack that goes whole or not at all (results that have to be
+    /// paid for): false, with nothing changed, if it does not all fit.
+    fn move_whole(&mut self, item: &Slot, range: Range<usize>, reverse: bool) -> bool {
+        let before = self.slots.clone();
+        let mut moving = item.clone();
+        self.move_into(&mut moving, range, reverse);
+        if !moving.is_empty() {
+            *self.slots = before;
+        }
+        moving.is_empty()
     }
 
     /// vanilla's `moveItemStackTo`: merge into matching stacks, then fill empty slots.
@@ -367,15 +416,12 @@ impl Menu<'_> {
         let order: Vec<usize> = if reverse { range.clone().rev().collect() } else { range.clone().collect() };
         if let Some(stack) = item.0.clone() {
             if max_stack(&stack) > 1 {
+                let limits: Vec<i32> = (0..self.layout.len()).map(|i| self.slot_limit(i, &stack)).collect();
                 for &i in &order {
                     let Some(stack) = item.0.as_mut() else { break };
                     if let Some(existing) = self.slots[i].0.as_mut() {
                         if same_item(existing, stack) {
-                            let limit = match self.layout.kinds[i] {
-                                SlotKind::Armor(_) => 1,
-                                _ => max_stack(existing),
-                            };
-                            let add = (limit - existing.count).min(stack.count);
+                            let add = (limits[i] - existing.count).min(stack.count);
                             if add > 0 && !matches!(self.layout.kinds[i], SlotKind::CraftResult | SlotKind::Output) {
                                 existing.count += add;
                                 stack.count -= add;
@@ -417,15 +463,8 @@ impl Menu<'_> {
                 if !same_item(&current, &first) {
                     break;
                 }
-                let mut moving = Slot(Some(current.clone()));
                 let target = if l.kind == MenuShape::PlayerInventory { 9..45 } else { player.clone() };
-                self.move_into(&mut moving, target, true);
-                if !moving.is_empty() {
-                    // Did not fit entirely: put back what did not move and stop.
-                    let moved = current.count - moving.0.as_ref().map_or(0, |s| s.count);
-                    if moved > 0 {
-                        // Partial moves cannot happen for a result: undo.
-                    }
+                if !self.move_whole(&Slot(Some(current.clone())), target, true) {
                     break;
                 }
                 result.crafted.push(current);
@@ -534,8 +573,13 @@ impl Menu<'_> {
                 }
             }
             MenuShape::Anvil => {
-                if l.container.contains(&index) {
-                    self.move_into(&mut item, player.clone(), index == 2);
+                if index == 2 {
+                    // Paid for once it is gone from its slot.
+                    if self.move_whole(&item, player.clone(), true) {
+                        item = Slot::EMPTY;
+                    }
+                } else if l.container.contains(&index) {
+                    self.move_into(&mut item, player.clone(), false);
                 } else {
                     let first = if self.slots[0].is_empty() { 0 } else { 1 };
                     if !self.move_into(&mut item, first..2, false) {
@@ -642,6 +686,17 @@ impl Menu<'_> {
         if l.crafting.as_ref().is_some_and(|(_, grid, _)| grid.contains(&index)) {
             self.update_result();
         }
+    }
+
+    /// Whether a drag may put some of the stack on the cursor into this slot.
+    fn may_drag_to(&self, index: usize) -> bool {
+        index < self.slots.len()
+            && self.may_place(index, self.carried)
+            && match (&self.slots[index].0, &self.carried.0) {
+                (None, _) => true,
+                (Some(s), Some(c)) => same_item(s, c) && s.count < self.slot_limit(index, s),
+                _ => false,
+            }
     }
 
     /// Takes the crafting result onto the cursor (a pickup click on the result slot).
@@ -758,8 +813,19 @@ impl Menu<'_> {
                 }
                 let (a, b) = (self.slots[i].clone(), self.slots[target].clone());
                 if self.may_place(i, &b) && self.may_place(target, &a) {
-                    self.slots[i] = b;
-                    self.slots[target] = a;
+                    let limit = b.0.as_ref().map_or(0, |b| self.slot_limit(i, b));
+                    if b.0.as_ref().is_some_and(|b| b.count > limit) {
+                        // Only as much goes in as the slot takes; the rest stays where it was,
+                        // and what was in the slot goes to the inventory, or is dropped.
+                        self.slots[i] = take(&mut self.slots[target], limit);
+                        let left = self.add_to_player(a);
+                        if !left.is_empty() {
+                            result.dropped.push(left);
+                        }
+                    } else {
+                        self.slots[i] = b;
+                        self.slots[target] = a;
+                    }
                 }
                 if self.layout.crafting.as_ref().is_some_and(|(_, grid, _)| grid.contains(&i) || grid.contains(&target)) {
                     self.update_result();
@@ -785,7 +851,7 @@ impl Menu<'_> {
                             result.dropped.push(out);
                             self.consume_grid(&mut result.dropped);
                         } else {
-                            let n = if click.button == 1 { i32::MAX } else { 1 };
+                            let n = if click.button == 1 || self.is_paid_result(i) { i32::MAX } else { 1 };
                             if self.layout.kinds[i] == SlotKind::Output {
                                 result.smelted += self.slots[i].0.as_ref().map_or(0, |s| s.count.min(n));
                             }
@@ -807,20 +873,15 @@ impl Menu<'_> {
                     }
                     1 => {
                         if let (true, Some(i)) = (self.drag.active, index) {
-                            let ok = !self.is_result(i)
-                                && self.may_place(i, self.carried)
-                                && match (&self.slots[i].0, &self.carried.0) {
-                                    (None, _) => true,
-                                    (Some(s), Some(c)) => same_item(s, c) && s.count < self.slot_limit(i, s),
-                                    _ => false,
-                                };
-                            if ok && !self.drag.slots.contains(&i) {
+                            if self.may_drag_to(i) && !self.drag.slots.contains(&i) {
                                 self.drag.slots.push(i);
                             }
                         }
                     }
                     _ => {
-                        let drag = std::mem::take(self.drag);
+                        let mut drag = std::mem::take(self.drag);
+                        // The slots may have changed since (others use the same chest).
+                        drag.slots.retain(|i| self.may_drag_to(*i));
                         if drag.active && !drag.slots.is_empty() {
                             let Some(carried) = self.carried.0.clone() else { return result };
                             if drag.slots.len() == 1 && drag.kind != 2 {
@@ -867,7 +928,7 @@ impl Menu<'_> {
                         if c.count >= max {
                             break;
                         }
-                        if matches!(self.layout.kinds[i], SlotKind::CraftResult) {
+                        if self.is_paid_result(i) {
                             continue;
                         }
                         let Some(s) = self.slots[i].0.clone() else { continue };
@@ -875,6 +936,13 @@ impl Menu<'_> {
                             continue;
                         }
                         let n = (max - c.count).min(s.count);
+                        if self.layout.kinds[i] == SlotKind::Output {
+                            // What a furnace made comes out whole (`Slot.tryRemove`).
+                            if n < s.count {
+                                continue;
+                            }
+                            result.smelted += n;
+                        }
                         take(&mut self.slots[i], n);
                         c.count += n;
                     }
@@ -912,9 +980,28 @@ mod tests {
         }
 
         fn click(&mut self, slot: i16, button: i8, mode: i32) -> ClickResult {
-            let mut menu = Menu { layout: &self.layout, slots: &mut self.slots, carried: &mut self.carried, recipes: None, creative: false, drag: &mut self.drag };
+            self.click_with(None, slot, button, mode)
+        }
+
+        fn click_with(&mut self, recipes: Option<&Recipes>, slot: i16, button: i8, mode: i32) -> ClickResult {
+            let mut menu = Menu { layout: &self.layout, slots: &mut self.slots, carried: &mut self.carried, recipes, creative: false, drag: &mut self.drag };
             menu.click(Click { slot, button, mode })
         }
+
+        /// How many of an item there are in the slots, on the cursor and in `result`.
+        fn count(&self, name: &str, result: &ClickResult) -> i32 {
+            let id = paper_data::items::id(name).unwrap() as i32;
+            self.slots.iter().chain([&self.carried]).chain(&result.dropped).filter_map(|s| s.0.as_ref()).filter(|s| s.item == id).map(|s| s.count).sum()
+        }
+    }
+
+    /// One oak log makes four planks.
+    fn planks() -> Recipes {
+        let id = |name: &str| paper_data::items::id(name).unwrap() as i32;
+        let log = super::super::recipes::Ingredient(vec![id("minecraft:oak_log")], Vec::new());
+        let mut recipes = Recipes::default();
+        assert!(recipes.add_crafting(super::super::recipes::CraftingRecipe::Shapeless { id: "test:planks".into(), ingredients: vec![log], result: ItemStack::new(id("minecraft:oak_planks"), 4) }));
+        recipes
     }
 
     #[test]
@@ -988,5 +1075,137 @@ mod tests {
         f.slots[20] = item("minecraft:iron_boots", 1);
         f.click(20, 0, 1); // shift-click equips
         assert_eq!(f.slots[8], item("minecraft:iron_boots", 1));
+    }
+
+    #[test]
+    fn double_clicks_leave_results_that_have_to_be_paid_for() {
+        for layout in [Layout::merchant(), Layout::stonecutter(), Layout::smithing(), Layout::grindstone(), Layout::loom(), Layout::anvil()] {
+            let mut f = Fixture::new(layout);
+            let (result, inventory) = (f.layout.container.end - 1, f.layout.main.start);
+            f.slots[result] = item("minecraft:stone", 4);
+            f.slots[inventory] = item("minecraft:stone", 2);
+            f.carried = item("minecraft:stone", 1);
+            f.click(inventory as i16, 0, 6);
+            assert_eq!(f.slots[result], item("minecraft:stone", 4), "{:?}", f.layout.kind);
+            assert_eq!(f.carried, item("minecraft:stone", 3), "{:?}", f.layout.kind);
+        }
+        // What a furnace made is gathered, if all of it fits.
+        let mut f = Fixture::new(Layout::furnace("minecraft:smelting"));
+        f.slots[2] = item("minecraft:stone", 10);
+        f.carried = item("minecraft:stone", 60);
+        f.click(5, 0, 6);
+        assert_eq!((f.slots[2].clone(), f.carried.clone()), (item("minecraft:stone", 10), item("minecraft:stone", 60)));
+        f.carried = item("minecraft:stone", 54);
+        assert_eq!(f.click(5, 0, 6).smelted, 10);
+        assert_eq!((f.slots[2].clone(), f.carried.clone()), (Slot::EMPTY, item("minecraft:stone", 64)));
+    }
+
+    #[test]
+    fn anvil_results_are_taken_whole() {
+        // The window code takes the payment when the result is gone from its slot.
+        let mut f = Fixture::new(Layout::anvil());
+        f.slots[2] = item("minecraft:stone", 10);
+        let r = f.click(2, 0, 4); // Q
+        assert_eq!(r.dropped, vec![item("minecraft:stone", 10)]);
+        assert!(f.slots[2].is_empty());
+        // Shift-click, with room for four of them.
+        f.slots[2] = item("minecraft:stone", 10);
+        for slot in &mut f.slots[3..] {
+            *slot = item("minecraft:dirt", 64);
+        }
+        f.slots[7] = item("minecraft:stone", 60);
+        f.click(2, 0, 1);
+        assert_eq!((f.slots[2].clone(), f.slots[7].clone()), (item("minecraft:stone", 10), item("minecraft:stone", 60)));
+        f.slots[8] = Slot::EMPTY;
+        f.click(2, 0, 1);
+        assert!(f.slots[2].is_empty());
+        assert_eq!((f.slots[7].clone(), f.slots[8].clone()), (item("minecraft:stone", 64), item("minecraft:stone", 6)));
+    }
+
+    #[test]
+    fn shift_click_crafts_whole_results_only() {
+        let recipes = planks();
+        for (layout, inventory) in [(Layout::player_inventory(), 9..45), (Layout::crafting_table(), 10..46)] {
+            let mut f = Fixture::new(layout);
+            for slot in &mut f.slots[inventory] {
+                *slot = item("minecraft:dirt", 64);
+            }
+            // Room for six planks: one craft, not a part of the second.
+            f.slots[20] = item("minecraft:oak_planks", 58);
+            f.slots[1] = item("minecraft:oak_log", 3);
+            f.slots[0] = item("minecraft:oak_planks", 4);
+            let r = f.click_with(Some(&recipes), 0, 0, 1);
+            assert_eq!(r.crafted.len(), 1);
+            assert_eq!((f.slots[1].clone(), f.slots[20].clone()), (item("minecraft:oak_log", 2), item("minecraft:oak_planks", 62)));
+            let r = f.click_with(Some(&recipes), 0, 0, 1);
+            assert!(r.crafted.is_empty() && r.dropped.is_empty());
+            assert_eq!((f.slots[1].clone(), f.slots[20].clone()), (item("minecraft:oak_log", 2), item("minecraft:oak_planks", 62)));
+        }
+    }
+
+    #[test]
+    fn number_keys_respect_what_a_slot_holds() {
+        // Into the empty item slot of an enchanting table: one book, the others stay.
+        let mut f = Fixture::new(Layout::enchanting());
+        f.slots[29] = item("minecraft:book", 64);
+        f.click(0, 0, 2);
+        assert_eq!((f.slots[0].clone(), f.slots[29].clone()), (item("minecraft:book", 1), item("minecraft:book", 63)));
+        // Onto another item: that one goes to the inventory ...
+        f.slots[0] = item("minecraft:iron_sword", 1);
+        let r = f.click(0, 0, 2);
+        assert_eq!((f.slots[0].clone(), f.slots[29].clone()), (item("minecraft:book", 1), item("minecraft:book", 62)));
+        assert_eq!((f.count("minecraft:iron_sword", &r), r.dropped.len()), (1, 0));
+        // ... or, with no room there, out of the window.
+        for slot in f.slots[2..].iter_mut().filter(|s| s.0.as_ref().is_none_or(|s| s.count == 1)) {
+            *slot = item("minecraft:dirt", 64);
+        }
+        f.slots[0] = item("minecraft:iron_sword", 1);
+        let r = f.click(0, 0, 2);
+        assert_eq!(r.dropped, vec![item("minecraft:iron_sword", 1)]);
+        assert_eq!((f.slots[0].clone(), f.slots[29].clone()), (item("minecraft:book", 1), item("minecraft:book", 61)));
+        // A stack that fits swaps places, and comes back out into an empty hotbar slot.
+        f.slots[29] = item("minecraft:iron_sword", 1);
+        f.click(0, 0, 2);
+        assert_eq!((f.slots[0].clone(), f.slots[29].clone()), (item("minecraft:iron_sword", 1), item("minecraft:book", 1)));
+        f.slots[29] = Slot::EMPTY;
+        f.click(0, 0, 2);
+        assert_eq!((f.slots[0].clone(), f.slots[29].clone()), (Slot::EMPTY, item("minecraft:iron_sword", 1)));
+    }
+
+    #[test]
+    fn the_off_hand_key_respects_what_a_slot_holds() {
+        let mut f = Fixture::new(Layout::player_inventory());
+        f.slots[45] = item("minecraft:carved_pumpkin", 5);
+        f.click(5, 40, 2);
+        assert_eq!((f.slots[5].clone(), f.slots[45].clone()), (item("minecraft:carved_pumpkin", 1), item("minecraft:carved_pumpkin", 4)));
+        f.slots[5] = item("minecraft:iron_helmet", 1);
+        let r = f.click(5, 40, 2);
+        assert_eq!((f.slots[5].clone(), f.slots[45].clone()), (item("minecraft:carved_pumpkin", 1), item("minecraft:carved_pumpkin", 3)));
+        assert_eq!(f.count("minecraft:iron_helmet", &r), 1);
+    }
+
+    #[test]
+    fn shift_clicks_respect_what_a_slot_holds() {
+        let mut f = Fixture::new(Layout::brewing());
+        f.slots[5] = item("minecraft:glass_bottle", 10);
+        f.click(5, 0, 1);
+        f.click(5, 0, 1);
+        assert_eq!(f.slots[..3], vec![item("minecraft:glass_bottle", 1); 3]);
+        assert_eq!(f.slots[5], item("minecraft:glass_bottle", 7));
+    }
+
+    #[test]
+    fn drags_leave_slots_that_changed_meanwhile() {
+        let mut f = Fixture::new(Layout::container(27));
+        f.carried = item("minecraft:diamond", 9);
+        f.click(-999, 0, 5);
+        for s in [0, 1, 2] {
+            f.click(s, 1, 5);
+        }
+        // Someone else puts dirt into the chest before the drag ends.
+        f.slots[1] = item("minecraft:dirt", 30);
+        let r = f.click(-999, 2, 5);
+        assert_eq!(f.slots[1], item("minecraft:dirt", 30));
+        assert_eq!(f.count("minecraft:diamond", &r), 9);
     }
 }

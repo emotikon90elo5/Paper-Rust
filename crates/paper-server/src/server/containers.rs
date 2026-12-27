@@ -532,10 +532,16 @@ impl Server {
         if reason != "OPEN_NEW" || before.is_some() {
             crate::plugins::events::on_inventory_close(self, id, reason);
             // A listener opened another window instead (the one closing is gone already).
-            if before.is_some() && window(self) != before {
+            if window(self) != before {
                 return;
             }
         }
+        self.put_away_menu(id, notify);
+    }
+
+    /// Closes the open window without telling plugins (they were told, or it is too late to).
+    /// What the player had put into it, the 2x2 grid and the cursor go back to the inventory.
+    pub(super) fn put_away_menu(&mut self, id: i32, notify: bool) {
         let Some(player) = self.players.get_mut(&id) else { return };
         let Some(menu) = player.open_menu.take() else {
             // Closing the inventory returns the 2x2 grid and the cursor to the inventory.
@@ -575,7 +581,9 @@ impl Server {
     /// Puts crafting grid items and the cursor stack back into the inventory, dropping what
     /// does not fit.
     fn return_grid_and_cursor(&mut self, id: i32, mut items: Vec<Slot>) {
+        let place = self.drop_place(id);
         let Some(player) = self.players.get_mut(&id) else { return };
+        player.drag = super::menu::Drag::default();
         for i in 1..5 {
             let s = std::mem::take(&mut player.inventory[i]);
             if !s.is_empty() {
@@ -591,7 +599,7 @@ impl Server {
             let Some(stack) = item.0.clone() else { continue };
             let left = self.add_to_inventory(id, &stack);
             if left > 0 {
-                self.player_drop(id, Slot(Some(stack.with_count(left))), false);
+                self.player_drop_from(id, place, Slot(Some(stack.with_count(left))), false);
             }
         }
     }
@@ -846,9 +854,7 @@ impl Server {
             return;
         }
         let before = slots.clone();
-        let Some(player) = self.players.get_mut(&id) else { return };
-        let mut carried = std::mem::take(&mut player.carried);
-        let mut drag = std::mem::take(&mut player.drag);
+        let place = self.drop_place(id);
         let recipes = self.recipes.clone();
         // Taking a trade's result pays for it, one trade at a time.
         let trading = matches!(kind, Some(MenuKind::Merchant { .. })) && click.slot == 2 && matches!(click.mode, 0 | 1 | 2 | 4);
@@ -856,34 +862,42 @@ impl Server {
         let station = kind.as_ref().and_then(super::stations::Station::of).map(|(s, ..)| s);
         let station_take = station.is_some_and(|s| click.slot as usize == s.result_slot() && matches!(click.mode, 0 | 1 | 2 | 4));
         let result = if trading {
-            self.trade_result_click(id, &layout, &mut slots, &mut carried, click.mode, click.button)
+            self.trade_result_click(id, &layout, click.mode, click.button)
         } else if station_take {
-            self.station_result_click(id, &layout, &mut slots, &mut carried, click.mode, click.button)
+            self.station_result_click(id, &layout, click.mode, click.button)
         } else {
+            let Some(player) = self.players.get_mut(&id) else { return };
+            let mut carried = std::mem::take(&mut player.carried);
+            let mut drag = std::mem::take(&mut player.drag);
             let mut menu = Menu { layout: &layout, slots: &mut slots, carried: &mut carried, recipes: recipes.as_deref(), creative, drag: &mut drag };
             if kind.is_none() || matches!(kind, Some(MenuKind::CraftingTable)) {
                 menu.update_result();
             }
-            menu.click(Click { slot: click.slot, button: click.button, mode: click.mode })
+            let result = menu.click(Click { slot: click.slot, button: click.button, mode: click.mode });
+            player.carried = carried;
+            player.drag = drag;
+            self.store_menu_slots(id, kind.as_ref(), &slots);
+            result
         };
-        let player = self.players.get_mut(&id).unwrap();
-        player.carried = carried;
-        player.drag = drag;
-        self.store_menu_slots(id, kind.as_ref(), &slots);
+        if trading || station_take {
+            // These ran plugins, which may have closed the window or opened another one.
+            let same = self.players.get(&id).is_some_and(|p| p.open_menu.as_ref().is_some_and(|m| m.window_id == click.window_id));
+            match self.menu_slots(id).filter(|_| same) {
+                Some((_, now)) => slots = now,
+                None => {
+                    for stack in result.dropped {
+                        self.player_drop_from(id, place, stack, true);
+                    }
+                    return;
+                }
+            }
+        }
         // The crafter shows what its slots make now; others looking in see the change.
         if let Some(MenuKind::Crafter { world, pos }) = &kind {
             slots[super::crafter::RESULT_SLOT] = self.crafter_result(*world, *pos);
             if before[..9] != slots[..9] {
                 self.refresh_crafter_viewers(*world, *pos, Some(id));
             }
-        }
-        for crafted in &result.crafted {
-            if let Some(name) = paper_data::items::get(crafted.item as u32).map(|i| i.name) {
-                self.award_stat(id, "minecraft:crafted", name, crafted.count);
-            }
-        }
-        for stack in result.dropped {
-            self.player_drop(id, stack, true);
         }
 
         // Tell this client what changed (and correct what it guessed differently).
@@ -945,6 +959,16 @@ impl Server {
                     self.send_menu_contents(viewer);
                 }
             }
+        }
+        // Last, when everything is in its place and paid for: these run plugins, which may
+        // close the window or make the player leave.
+        for crafted in &result.crafted {
+            if let Some(name) = paper_data::items::get(crafted.item as u32).map(|i| i.name) {
+                self.award_stat(id, "minecraft:crafted", name, crafted.count);
+            }
+        }
+        for stack in result.dropped {
+            self.player_drop_from(id, place, stack, true);
         }
     }
 

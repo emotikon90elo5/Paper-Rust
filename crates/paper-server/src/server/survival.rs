@@ -1115,7 +1115,11 @@ impl Server {
     }
 
     pub(crate) fn kill_player(&mut self, id: i32, damage: Damage) {
-        let Some(p) = self.players.get(&id) else { return };
+        // What is on the cursor, in the 2x2 grid or in a workstation goes back to the inventory
+        // first, to drop (or be kept) with the rest.
+        self.close_menu(id, true);
+        // (A plugin that saw the window close may have made the player leave, or die already.)
+        let Some(p) = self.players.get(&id).filter(|p| !p.dead) else { return };
         let world = p.world;
         let message = self.death_message(id, &damage);
         // Plugin hook: PlayerDeathEvent may cancel the death, change the message, keep the
@@ -1138,7 +1142,10 @@ impl Server {
         }
         let show = self.worlds[world].rules.bool("show_death_messages") && death.message.is_some();
         let message = death.message.clone().unwrap_or_else(|| Component::text(""));
-        self.close_menu(id, true);
+        // A plugin may have opened a window since.
+        if self.players.get(&id).is_some_and(|p| p.open_menu.is_some()) {
+            self.close_menu(id, true);
+        }
         self.clear_effects(world, id, "DEATH");
         // Dying wakes (`LivingEntity.die`) and calls off a portal trip on its way.
         if self.players.get(&id).is_some_and(|p| p.sleeping.is_some()) {

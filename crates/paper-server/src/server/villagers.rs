@@ -579,27 +579,38 @@ impl Server {
         Some((merchant, self.offers_of(merchant), selection))
     }
 
-    /// Works out the result of the payment in a trading window and shows it.
-    pub(super) fn update_trade_result(&mut self, player: i32) {
+    /// Works out the result of the payment in a trading window.
+    fn work_out_trade(&mut self, player: i32) {
         let Some((_, offers, selection)) = self.open_offers(player) else { return };
-        let Some(p) = self.players.get_mut(&player) else { return };
-        let Some(menu) = p.open_menu.as_mut() else { return };
+        let Some(menu) = self.players.get_mut(&player).and_then(|p| p.open_menu.as_mut()) else { return };
         let (active, result) = sell_item(&offers, &menu.craft_grid[0], &menu.craft_grid[1], selection);
-        menu.craft_grid[2] = result.clone();
+        menu.craft_grid[2] = result;
         menu.active_offer = active;
-        let (window_id, state_id) = (menu.window_id, menu.state_id);
-        p.conn.send(&play::ContainerSetSlot { window_id, state_id, slot: 2, item: result });
     }
 
-    /// Pays for the trade on offer from the payment `slots` (`MerchantResultSlot.onTake`) and
-    /// works out the next result. Plugins see it first (`PlayerTradeEvent`, or
-    /// `PlayerPurchaseEvent` for their own merchants) and may cancel or change it. Returns
-    /// false if no trade happened.
-    fn take_trade(&mut self, player: i32, slots: &mut [Slot]) -> bool {
-        let Some((merchant, offers, selection)) = self.open_offers(player) else { return false };
-        let Some(index) = self.players.get(&player).and_then(|p| p.open_menu.as_ref()).and_then(|m| m.active_offer) else { return false };
+    /// Works out the result of the payment in a trading window and shows it.
+    pub(super) fn update_trade_result(&mut self, player: i32) {
+        self.work_out_trade(player);
+        let Some(p) = self.players.get(&player) else { return };
+        let Some(menu) = p.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Merchant(_))) else { return };
+        p.conn.send(&play::ContainerSetSlot { window_id: menu.window_id, state_id: menu.state_id, slot: 2, item: menu.craft_grid[2].clone() });
+    }
+
+    /// Makes the trade on offer once: puts its result where the click takes it, pays for it
+    /// (`MerchantResultSlot.onTake`) and works out the next result. Plugins see it first
+    /// (`PlayerTradeEvent`, or `PlayerPurchaseEvent` for their own merchants) and may cancel or
+    /// change it, or what the player has. Returns false if no trade happened.
+    fn take_trade(&mut self, player: i32, layout: &Layout, first: &ItemStack, mode: i32, button: i8, dropped: &mut Vec<Slot>) -> bool {
+        let Some((merchant, offers, _)) = self.open_offers(player) else { return false };
+        let Some((window, index)) = self.players.get(&player).and_then(|p| p.open_menu.as_ref()).and_then(|m| Some((m.window_id, m.active_offer?))) else { return false };
         let Some(offer) = offers.get(index).cloned() else { return false };
+        let Some((_, mut slots)) = self.menu_slots(player) else { return false };
+        let Some(out) = slots[2].0.clone().filter(|out| same_item(out, first)) else { return false };
         if !(offer.satisfied_by(&slots[0], &slots[1]) || offer.satisfied_by(&slots[1], &slots[0])) {
+            return false;
+        }
+        let mut carried = self.players[&player].carried.clone();
+        if !super::menu::place_result(layout, &mut slots, &mut carried, &out, mode, button, &mut Vec::new()) {
             return false;
         }
         let Some((offer, reward_exp, increase_uses)) = crate::plugins::events::on_trade(self, player, merchant, index, offer) else {
@@ -607,69 +618,42 @@ impl Server {
             self.send_offers(player);
             return false;
         };
+        // Listeners may have closed the window, or changed what the player has.
+        if self.players.get(&player).and_then(|p| p.open_menu.as_ref()).is_none_or(|m| m.window_id != window) {
+            return false;
+        }
+        let Some((kind, mut slots)) = self.menu_slots(player) else { return false };
+        let mut carried = self.players[&player].carried.clone();
         let (mut a, mut b) = (slots[0].clone(), slots[1].clone());
         if !(offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a)) {
             return false;
         }
+        if !super::menu::place_result(layout, &mut slots, &mut carried, &out, mode, button, dropped) {
+            return false;
+        }
         slots[0] = a;
         slots[1] = b;
+        slots[2] = Slot::EMPTY;
+        // Kept before plugins hear of anything else (experience, statistics).
+        self.store_menu_slots(player, kind.as_ref(), &slots);
+        if let Some(p) = self.players.get_mut(&player) {
+            p.carried = carried;
+        }
         self.notify_trade(merchant, index, player, reward_exp, increase_uses);
         self.award_stat(player, super::stats::CUSTOM, "minecraft:traded_with_villager", 1);
-        let offers = self.offers_of(merchant);
-        let (active, result) = sell_item(&offers, &slots[0], &slots[1], selection);
-        slots[2] = result;
-        if let Some(menu) = self.players.get_mut(&player).and_then(|p| p.open_menu.as_mut()) {
-            menu.active_offer = active;
-        }
+        self.work_out_trade(player);
         true
     }
 
     /// A click on a trading window's result slot: pick up, shift-click (as many trades as
     /// fit), a number key into an empty hotbar slot, or drop.
-    pub(super) fn trade_result_click(&mut self, player: i32, layout: &Layout, slots: &mut Vec<Slot>, carried: &mut Slot, mode: i32, button: i8) -> ClickResult {
+    pub(super) fn trade_result_click(&mut self, player: i32, layout: &Layout, mode: i32, button: i8) -> ClickResult {
         let mut result = ClickResult::default();
-        let Some(first) = slots[2].0.clone() else { return result };
-        match mode {
-            0 => {
-                let fits = match &carried.0 {
-                    None => true,
-                    Some(c) => same_item(c, &first) && c.count + first.count <= max_stack(c),
-                };
-                if fits && self.take_trade(player, slots) {
-                    match &mut carried.0 {
-                        Some(c) => c.count += first.count,
-                        None => *carried = Slot(Some(first)),
-                    }
-                }
+        let Some(first) = self.menu_slots(player).and_then(|(_, slots)| slots[2].0.clone()) else { return result };
+        for _ in 0..if mode == 1 { 64 } else { 1 } {
+            if !self.take_trade(player, layout, &first, mode, button, &mut result.dropped) {
+                break;
             }
-            1 => {
-                for _ in 0..64 {
-                    let Some(out) = slots[2].0.clone() else { break };
-                    if !same_item(&out, &first) {
-                        break;
-                    }
-                    let mut trial = slots.clone();
-                    let mut moving = Slot(Some(out));
-                    let (mut no_carry, mut drag) = (Slot::EMPTY, super::menu::Drag::default());
-                    super::menu::Menu { layout, slots: &mut trial, carried: &mut no_carry, recipes: None, creative: false, drag: &mut drag }.move_into(&mut moving, 3..39, true);
-                    if !moving.is_empty() || !self.take_trade(player, slots) {
-                        break;
-                    }
-                    slots[3..39].clone_from_slice(&trial[3..39]);
-                }
-            }
-            2 => {
-                let target = 30 + button as usize;
-                if (0..9).contains(&button) && slots[target].is_empty() && self.take_trade(player, slots) {
-                    slots[target] = Slot(Some(first));
-                }
-            }
-            4 => {
-                if self.take_trade(player, slots) {
-                    result.dropped.push(Slot(Some(first)));
-                }
-            }
-            _ => {}
         }
         result
     }
@@ -680,8 +664,14 @@ impl Server {
     pub(super) fn handle_select_trade(&mut self, player: i32, index: i32) {
         let Some((_, offers, _)) = self.open_offers(player) else { return };
         let Some(offer) = usize::try_from(index).ok().and_then(|i| offers.get(i)).cloned() else { return };
+        let window = |s: &Self| s.players.get(&player).and_then(|p| p.open_menu.as_ref()).map(|m| m.window_id);
+        let before = window(self);
         if !crate::plugins::events::on_trade_select(self, player, index) {
             self.send_menu_contents(player);
+            return;
+        }
+        // A listener closed the window, or opened another one.
+        if window(self) != before {
             return;
         }
         if let Some(menu) = self.players.get_mut(&player).and_then(|p| p.open_menu.as_mut()) {
