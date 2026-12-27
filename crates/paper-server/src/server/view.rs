@@ -128,17 +128,11 @@ impl Server {
                 player.conn.send(&play::ForgetLevelChunk { x: pos.x, z: pos.z });
             }
         }
-        // Request new chunks nearest first, so terrain appears around the player before
-        // the edges of the view.
-        let mut entering: Vec<ChunkPos> = wanted.iter().filter(|p| !player.view.tracked.contains(p)).copied().collect();
-        entering.sort_unstable_by_key(|p| {
-            let (dx, dz) = ((p.x - center.x) as i64, (p.z - center.z) as i64);
-            dx * dx + dz * dz
-        });
+        let entering: Vec<ChunkPos> = wanted.iter().filter(|p| !player.view.tracked.contains(p)).copied().collect();
         let entered = !entering.is_empty();
         for pos in entering {
             player.view.tracked.insert(pos);
-            world.add_ticket(pos);
+            world.add_view_ticket(pos);
         }
         if entered || recentered || !leaving.is_empty() {
             let view = &mut player.view;
@@ -148,6 +142,9 @@ impl Server {
                 let (dx, dz) = ((p.x - center.x) as i64, (p.z - center.z) as i64);
                 std::cmp::Reverse(dx * dx + dz * dz)
             });
+            // They are made nearest first too, so terrain appears around the player before
+            // the edges of the view.
+            world.set_view_queue(entity_id, view.pending.iter().rev().copied());
         }
     }
 

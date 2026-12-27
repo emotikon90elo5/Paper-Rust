@@ -149,8 +149,13 @@ pub struct World {
     pub updates: block_updates::BlockUpdateState,
     /// Players (or other holders) wanting each chunk loaded and lit.
     tickets: HashMap<ChunkPos, u32>,
-    /// Ticketed chunks that are not lit yet, in request order.
+    /// Ticketed chunks that are not lit yet and wanted by something other than a player's
+    /// view (plugins, portals, the dragon fight), in request order.
     wanted: VecDeque<ChunkPos>,
+    /// The chunks each player's view still lacks, by entity id, nearest first.
+    view_queues: Vec<(i32, VecDeque<ChunkPos>)>,
+    /// The view whose turn comes first in the next `pump`.
+    next_view: usize,
     generating: HashSet<ChunkPos>,
     /// Light jobs in flight and the terrain stamp they were started from.
     lighting: HashMap<ChunkPos, u64>,
@@ -377,6 +382,8 @@ impl World {
             updates: block_updates::BlockUpdateState::new(dimension, seed),
             tickets: HashMap::new(),
             wanted: VecDeque::new(),
+            view_queues: Vec::new(),
+            next_view: 0,
             generating: HashSet::new(),
             lighting: HashMap::new(),
             packets: HashMap::new(),
@@ -412,6 +419,7 @@ impl World {
         self.forced.clear();
         self.tickets.clear();
         self.wanted.clear();
+        self.view_queues.clear();
         self.generating.clear();
         self.lighting.clear();
         self.packets.clear();
@@ -450,10 +458,25 @@ impl World {
 
     /// Asks for a chunk to be loaded and lit.
     pub fn add_ticket(&mut self, pos: ChunkPos) {
-        let count = self.tickets.entry(pos).or_insert(0);
-        *count += 1;
-        if *count == 1 && !self.is_ready(pos) {
+        self.add_view_ticket(pos);
+        if !self.is_ready(pos) {
             self.wanted.push_back(pos);
+        }
+    }
+
+    /// A ticket for a chunk in a player's view; [`Self::set_view_queue`] then says when it is
+    /// this chunk's turn.
+    pub fn add_view_ticket(&mut self, pos: ChunkPos) {
+        *self.tickets.entry(pos).or_insert(0) += 1;
+    }
+
+    /// The chunks (with tickets) a player waits for, nearest first, in place of those they
+    /// waited for before. The queue of a player who left empties by itself, as the tickets go.
+    pub fn set_view_queue(&mut self, player: i32, nearest_first: impl Iterator<Item = ChunkPos>) {
+        let queue: VecDeque<ChunkPos> = nearest_first.filter(|pos| !self.is_ready(*pos)).collect();
+        match self.view_queues.iter_mut().find(|(id, _)| *id == player) {
+            Some((_, old)) => *old = queue,
+            None => self.view_queues.push((player, queue)),
         }
     }
 
@@ -509,41 +532,70 @@ impl World {
         self.lit_now_count = 0;
         self.encoded_now = 0;
         let limit = ctx.pool.current_num_threads().max(1) * JOBS_PER_WORKER;
-        let staged = self.generator.staged().is_some();
-        // Wanted chunks are in the order they were asked for, nearest to players first; each
-        // tick starts from the front so that the nearest chunks get worker time first.
-        let mut i = 0;
-        while i < self.wanted.len() && self.generating.len() + self.lighting.len() + self.decorating.len() + self.finalizing.len() < limit {
-            let pos = self.wanted[i];
-            if !self.tickets.contains_key(&pos) || self.is_ready(pos) {
-                self.wanted.remove(i);
-                continue;
-            }
-            i += 1;
-            // The chunk and its eight neighbours must be there (finished) for light.
-            let mut terrain_ready = true;
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let p = ChunkPos::new(pos.x + dx, pos.z + dz);
-                    if self.chunks.contains_key(&p) {
-                        continue;
+        // The queues take turns, a chunk each, so that nobody waits for another player's whole
+        // view. Each is gone through from the front, where the nearest chunks are. Another
+        // view comes first every time: often there is only room for a job or two.
+        let mut views = std::mem::take(&mut self.view_queues);
+        let first = if views.is_empty() { 0 } else { self.next_view % views.len() };
+        self.next_view = first + 1;
+        views.rotate_left(first);
+        let mut wanted = std::mem::take(&mut self.wanted);
+        let mut queues: Vec<(&mut VecDeque<ChunkPos>, usize)> = std::iter::once(&mut wanted).chain(views.iter_mut().map(|(_, queue)| queue)).map(|queue| (queue, 0)).collect();
+        // Players near each other want the same chunks.
+        let mut seen: FastSet<ChunkPos> = FastSet::default();
+        'turns: while !queues.is_empty() {
+            let mut i = 0;
+            while i < queues.len() {
+                if self.generating.len() + self.lighting.len() + self.decorating.len() + self.finalizing.len() >= limit {
+                    break 'turns;
+                }
+                let (queue, at) = &mut queues[i];
+                while queue.get(*at).is_some_and(|pos| !self.tickets.contains_key(pos) || self.is_ready(*pos)) {
+                    queue.remove(*at);
+                }
+                match queue.get(*at) {
+                    Some(&pos) => {
+                        *at += 1;
+                        i += 1;
+                        if seen.insert(pos) {
+                            self.advance(pos, ctx);
+                        }
                     }
-                    terrain_ready = false;
-                    if staged {
-                        self.advance_generation(p, ctx);
-                    } else {
-                        self.request_chunk(p, ctx);
-                    }
+                    None => drop(queues.remove(i)),
                 }
             }
-            if terrain_ready && !self.lighting.contains_key(&pos) {
-                if self.stale_light.get(&pos).is_some_and(|n| *n >= 2) && self.lit_now_count < MAX_LIT_NOW {
-                    self.stale_light.remove(&pos);
-                    self.lit_now_count += 1;
-                    self.light_now(pos);
+        }
+        views.rotate_right(first);
+        views.retain(|(_, queue)| !queue.is_empty());
+        self.view_queues = views;
+        self.wanted = wanted;
+    }
+
+    /// Starts the jobs a wanted chunk needs next.
+    fn advance(&mut self, pos: ChunkPos, ctx: &WorkerContext) {
+        // The chunk and its eight neighbours must be there (finished) for light.
+        let mut terrain_ready = true;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let p = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if self.chunks.contains_key(&p) {
+                    continue;
+                }
+                terrain_ready = false;
+                if self.generator.staged().is_some() {
+                    self.advance_generation(p, ctx);
                 } else {
-                    self.spawn_light_job(pos, ctx);
+                    self.request_chunk(p, ctx);
                 }
+            }
+        }
+        if terrain_ready && !self.lighting.contains_key(&pos) {
+            if self.stale_light.get(&pos).is_some_and(|n| *n >= 2) && self.lit_now_count < MAX_LIT_NOW {
+                self.stale_light.remove(&pos);
+                self.lit_now_count += 1;
+                self.light_now(pos);
+            } else {
+                self.spawn_light_job(pos, ctx);
             }
         }
     }
@@ -1507,5 +1559,46 @@ mod tests {
         // Different seeds give different terrain.
         let other = generator::NoiseGenerator::new(43).generate(ChunkPos::new(3, 4), -64, 384);
         assert!(a.sections.iter().zip(&other.sections).any(|(x, y)| **x != **y));
+    }
+
+    #[test]
+    fn players_take_turns_getting_their_chunks() {
+        let (ctx, rx) = context();
+        let mut world = World::new(0, "world", "minecraft:overworld", 1, Arc::new(FlatGenerator::new(-64)));
+        let view = |center: i32| {
+            let mut area: Vec<ChunkPos> = (-8..=8).flat_map(|x| (-8..=8).map(move |z| ChunkPos::new(center + x, z))).collect();
+            area.sort_by_key(|p| (p.x - center).pow(2) + p.z.pow(2));
+            area
+        };
+        let join = |world: &mut World, id: i32, center: i32| {
+            view(center).into_iter().for_each(|p| world.add_view_ticket(p));
+            world.set_view_queue(id, view(center).into_iter());
+        };
+        let ready = |world: &World, center: i32| view(center).into_iter().filter(|p| world.is_ready(*p)).count();
+        // One player's view was asked for first. The second one's is far away; the third
+        // stands at the far edge of the first one's view, whose turn there comes last.
+        join(&mut world, 1, 0);
+        world.pump(&ctx);
+        join(&mut world, 2, 1000);
+        join(&mut world, 3, 8);
+        drive(&mut world, &ctx, &rx, |w| w.is_ready(ChunkPos::new(1000, 0)) && w.is_ready(ChunkPos::new(8, 0)));
+        assert!(ready(&world, 0) < 100, "{} chunks of the first view came before", ready(&world, 0));
+        // What something else asks for does not wait for the views either, though it is in one.
+        let corner = ChunkPos::new(1008, 8);
+        world.add_ticket(corner);
+        drive(&mut world, &ctx, &rx, |w| w.is_ready(corner));
+        assert!(ready(&world, 1000) < 200, "{} chunks of the view came before", ready(&world, 1000));
+
+        // The second player moves on: the chunks around the new place come first.
+        let moved = view(2000);
+        view(1000).into_iter().for_each(|p| world.remove_ticket(p));
+        moved.iter().for_each(|p| world.add_view_ticket(*p));
+        world.set_view_queue(2, moved.iter().copied());
+        drive(&mut world, &ctx, &rx, |w| w.is_ready(moved[0]));
+        assert!(ready(&world, 2000) < 60);
+        // Everybody gets everything in the end, and the queues are gone.
+        drive(&mut world, &ctx, &rx, |w| [0, 8, 2000].iter().all(|c| ready(w, *c) == 17 * 17));
+        world.pump(&ctx);
+        assert!(world.view_queues.is_empty() && world.wanted.is_empty());
     }
 }
