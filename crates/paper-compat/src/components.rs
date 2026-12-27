@@ -158,18 +158,57 @@ pub fn template(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
         bail!("items nested more than {MAX_TEMPLATE_DEPTH} deep");
     }
     DEPTH.set(depth + 1);
-    let walked = item_id(ids, rw).and_then(|()| rw.varint()).and_then(|_| patch(ids, rw, false));
+    let walked = template_item(ids, rw).and_then(|()| patch(ids, rw, false));
     DEPTH.set(depth);
     walked
 }
 
 const MAX_TEMPLATE_DEPTH: u8 = 16;
 
-fn optional_template(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
-    if rw.bool()? {
-        template(ids, rw)?;
+/// A template's item and count. Before 26.1 there were stacks in the place of templates, with
+/// the count first.
+fn template_item(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
+    if ids.protocol() >= V26_1 {
+        item_id(ids, rw)?;
+        rw.varint()?;
+        return Ok(());
     }
+    let (first, second) = (rw.r.varint()?, rw.r.varint()?);
+    let item = if ids.to_old() { first } else { second };
+    let count = if ids.to_old() { second } else { first };
+    let mut mapped = ids.item(item);
+    if mapped < 0 {
+        mapped = 1;
+    }
+    let (first, second) = if ids.to_old() { (count, mapped) } else { (mapped, count) };
+    rw.w.put_varint(first);
+    rw.w.put_varint(second);
     Ok(())
+}
+
+/// A template that may be missing; before 26.1 a stack that may be empty (a count of zero).
+fn optional_template(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
+    if ids.protocol() >= V26_1 {
+        if rw.bool()? {
+            template(ids, rw)?;
+        }
+        return Ok(());
+    }
+    if ids.to_old() {
+        if !rw.r.bool()? {
+            rw.w.put_varint(0);
+            return Ok(());
+        }
+        return template(ids, rw);
+    }
+    let mut ahead = rw.r.clone();
+    if ahead.varint()? <= 0 {
+        rw.r = ahead;
+        rw.w.put_bool(false);
+        return Ok(());
+    }
+    rw.w.put_bool(true);
+    template(ids, rw)
 }
 
 /// A slot in the untrusted encoding clients send (each value prefixed by its length).
@@ -1097,6 +1136,44 @@ mod tests {
     }
 
     /// A slot with an enchanted, named, damaged and potion-filled item reads back whole.
+    /// 26.3 to 1.21.11 or back, with the same ids.
+    struct Before26(bool);
+
+    impl Ids for Before26 {
+        fn item(&self, id: i32) -> i32 {
+            id
+        }
+        fn block_state(&self, id: i32) -> i32 {
+            id
+        }
+        fn component(&self, id: i32) -> i32 {
+            id
+        }
+        fn registry(&self, _registry: &str, id: i32) -> i32 {
+            id
+        }
+        fn to_old(&self) -> bool {
+            self.0
+        }
+        fn protocol(&self) -> i32 {
+            V1_21_11
+        }
+    }
+
+    #[test]
+    fn items_in_items_have_the_count_first_before_26_1() {
+        type Walk = fn(&dyn Ids, &mut Rw<'_>) -> Result<()>;
+        // Item 40, three of it, no components.
+        let cases: [(Walk, &[u8], &[u8]); 3] = [(template, &[40, 3, 0, 0], &[3, 40, 0, 0]), (optional_template, &[1, 40, 3, 0, 0], &[3, 40, 0, 0]), (optional_template, &[0], &[0])];
+        for (walk, new, old) in cases {
+            for (ids, from, to) in [(Before26(true), new, old), (Before26(false), old, new)] {
+                let mut rw = Rw { r: Reader::new(from), w: Vec::new() };
+                walk(&ids, &mut rw).unwrap();
+                assert_eq!((rw.w.as_slice(), rw.r.is_empty()), (to, true));
+            }
+        }
+    }
+
     #[test]
     fn slots_with_components_read_whole() {
         let mut w = Vec::new();
