@@ -986,7 +986,7 @@ impl Server {
                     }
                     let reach = e.bounding_box().inflate(0.828_427, 0.0, 0.828_427);
                     let target_box = Aabb::of_entity(tp, 0.6, 1.8);
-                    if brain.attack_cooldown <= 0 && reach.intersects(&target_box) {
+                    if brain.attack_cooldown <= 0 && reach.intersects(&target_box) && !super::warden::charging(mob) {
                         brain.attack_cooldown = if kind == Behavior::Warden { 18 } else { 20 };
                         swing = kind != Behavior::Warden;
                         // With the held weapon's modifier and effects, as attributes.

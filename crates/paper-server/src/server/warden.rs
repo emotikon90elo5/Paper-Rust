@@ -1,7 +1,8 @@
 //! The warden's own ways (`Warden`, `WardenAi`, `AngerManagement`): it comes up out of the
 //! ground when a shrieker calls it and digs back down once nothing has disturbed it for a
 //! while. It keeps count of how angry it is at whoever makes vibrations, touches it or hurts
-//! it, and roars and then attacks only once angry. The wardens of a world are noted
+//! it, and roars and then attacks only once angry: by hand, or with a sonic boom at what it
+//! cannot reach. The wardens of a world are noted
 //! (`World::wardens`), so that neither a vibration nor a tick searches all entities.
 
 use super::mobs::SpawnReason;
@@ -14,6 +15,10 @@ use paper_data::entity_types::EntityTypeInfo;
 use paper_nbt::{Compound, Tag};
 use paper_protocol::metadata::{index, pose, Metadata};
 use rand::Rng;
+use bytes::Bytes;
+use paper_protocol::codec::{Encode, VarInt};
+use paper_protocol::packets::{encode_packet, play};
+use paper_protocol::types::LpVec3;
 use uuid::Uuid;
 
 pub const WARDEN: &str = "minecraft:warden";
@@ -46,6 +51,16 @@ const SNIFF_NOTICE: f64 = 24.0;
 const SNIFF_REACH: (f64, f64) = (6.0, 20.0);
 /// How long it minds a place it heard something from.
 const DISTURBANCE_TICKS: i32 = 100;
+/// `SonicBoom`: how long it takes in all and until the boom, how far it reaches (across and
+/// up or down), what it does and how hard it throws.
+const BOOM_TICKS: i32 = 60;
+const BOOM_AT: i32 = 34;
+const BOOM_REACH: (f64, f64) = (15.0, 20.0);
+const BOOM_DAMAGE: f32 = 10.0;
+const BOOM_PUSH: (f64, f64) = (2.5, 0.5);
+/// Ticks without a boom after it starts after someone, and after a blow or a boom.
+const BOOM_FIRST_COOLDOWN: i32 = 200;
+const BOOM_COOLDOWN: i32 = 40;
 
 /// How angry it is at the one it minds most (`AngerLevel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,11 +152,14 @@ pub struct WardenBrain {
     pub disturbance: Option<(Vec3, i32)>,
     /// Ticks until it sniffs again.
     pub sniff_cooldown: i32,
+    /// Ticks until it may use its sonic boom, and ticks into one (0 when not).
+    pub boom_cooldown: i32,
+    boom: i32,
 }
 
 impl Default for WardenBrain {
     fn default() -> Self {
-        Self { activity: Activity::Idle, activity_ticks: 0, dig_cooldown: DIG_COOLDOWN, suspects: Vec::new(), roar_target: None, attack_target: None, heard: ListenerData::default(), vibration_cooldown: 0, touch_cooldown: 0, recent_projectile: 0, client_anger: 0, disturbance: None, sniff_cooldown: 0 }
+        Self { activity: Activity::Idle, activity_ticks: 0, dig_cooldown: DIG_COOLDOWN, suspects: Vec::new(), roar_target: None, attack_target: None, heard: ListenerData::default(), vibration_cooldown: 0, touch_cooldown: 0, recent_projectile: 0, client_anger: 0, disturbance: None, sniff_cooldown: 0, boom_cooldown: 0, boom: 0 }
     }
 }
 
@@ -155,6 +173,13 @@ impl WardenBrain {
         !matches!(self.activity, Activity::Emerging | Activity::Digging)
     }
 
+    /// `Warden.setAttackTarget`.
+    fn attack(&mut self, target: i32) {
+        self.attack_target = Some(target);
+        self.roar_target = None;
+        self.boom_cooldown = BOOM_FIRST_COOLDOWN;
+    }
+
     /// Keeps it from digging away a while longer (`WardenAi.setDigCooldown`).
     fn stay(&mut self) {
         if self.dig_cooldown > 0 {
@@ -164,7 +189,7 @@ impl WardenBrain {
 
     /// The suspect it minds most (`AngerManagement`'s order): the angry before the rest,
     /// players before others, then by anger.
-    pub fn most_suspected(&self) -> Option<&Suspect> {
+    fn most_suspected(&self) -> Option<&Suspect> {
         self.suspects.iter().filter(|s| s.id.is_some()).max_by_key(|s| (s.anger >= ANGRY, s.player, s.anger))
     }
 
@@ -203,7 +228,7 @@ pub(super) fn shielded(e: &Entity) -> bool {
 /// The noise it makes now and then, by how angry it is; none while it is busy.
 pub(super) fn ambient_sound(mob: &Mob) -> Option<String> {
     let w = mob.warden.as_ref()?;
-    matches!(w.activity, Activity::Idle).then(|| AngerLevel::of(w.anger()).ambient_sound().to_owned())
+    (!matches!(w.activity, Activity::Emerging | Activity::Digging | Activity::Roaring)).then(|| AngerLevel::of(w.anger()).ambient_sound().to_owned())
 }
 
 /// The pose a client animates, and how angry it is (`CLIENT_ANGER_LEVEL`, by which the
@@ -313,6 +338,7 @@ impl Server {
         }
         self.warden_pick_target(world, id);
         self.warden_try_sniff(world, id);
+        self.warden_boom(world, id);
 
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return false };
         let (on_ground, pos) = (e.on_ground, e.pos);
@@ -345,7 +371,9 @@ impl Server {
                 gone = w.activity == Activity::Digging;
                 sniffed = w.activity == Activity::Sniffing;
                 if w.activity == Activity::Roaring {
-                    w.attack_target = w.roar_target.take();
+                    if let Some(t) = w.roar_target.take() {
+                        w.attack(t);
+                    }
                 }
                 w.start(Activity::Idle, 0);
                 changed = true;
@@ -391,7 +419,7 @@ impl Server {
     }
 
     /// `AngerManagement.increaseAnger` by way of `Warden.increaseAngerAt`.
-    pub fn warden_anger_at(&mut self, world: usize, id: i32, suspect: i32, amount: i32, listen: bool) {
+    fn warden_anger_at(&mut self, world: usize, id: i32, suspect: i32, amount: i32, listen: bool) {
         if !self.warden_can_target(world, id, suspect) || self.worlds[world].entities.get(&id).is_none_or(|e| e.flags.no_ai) {
             return;
         }
@@ -507,8 +535,81 @@ impl Server {
         }
     }
 
+    /// Whether an entity is near enough for a sonic boom.
+    fn in_boom_reach(&self, world: usize, from: Vec3, target: i32) -> bool {
+        self.entity_position(world, target).is_some_and(|at| {
+            let (dx, dz) = (at.x - from.x, at.z - from.z);
+            dx * dx + dz * dz < BOOM_REACH.0 * BOOM_REACH.0 && (at.y - from.y).abs() < BOOM_REACH.1
+        })
+    }
+
+    /// `SonicBoom`: with its target in reach it charges, booms and recovers.
+    fn warden_boom(&mut self, world: usize, id: i32) {
+        let Some(e) = self.worlds[world].entities.get(&id) else { return };
+        let pos = e.pos;
+        let Some(w) = e.mob().and_then(|m| m.warden.as_deref()) else { return };
+        let (boom, cooldown, target) = (w.boom, w.boom_cooldown, w.attack_target);
+        let in_reach = target.is_some_and(|t| self.in_boom_reach(world, pos, t));
+        let start = boom == 0 && cooldown == 0 && in_reach && w.activity == Activity::Idle;
+        let next = if start || boom > 0 { boom + 1 } else { 0 };
+        let Some(w) = self.warden_mut(world, id) else { return };
+        w.boom = if next > BOOM_TICKS { 0 } else { next };
+        w.boom_cooldown = if next > BOOM_TICKS { BOOM_COOLDOWN } else { (cooldown - 1).max(0) };
+        if start {
+            self.entity_event(world, id, 62);
+            self.warden_sound(world, id, "minecraft:entity.warden.sonic_charge", 3.0);
+        }
+        if let Some(t) = target.filter(|_| next == BOOM_AT && in_reach) {
+            self.sonic_boom(world, id, t);
+        }
+    }
+
+    /// The boom itself: a line of it from the chest to the target's eyes and beyond, damage
+    /// that armour and shields do not stop, and a throw.
+    fn sonic_boom(&mut self, world: usize, id: i32, target: i32) {
+        let Some(e) = self.worlds[world].entities.get(&id) else { return };
+        let pos = e.pos;
+        let from = Vec3::new(pos.x, pos.y + 1.6, pos.z);
+        let (eye, resistance) = match self.players.get(&target) {
+            Some(p) => (Vec3::new(p.loc.x, p.loc.y + p.eye_height(), p.loc.z), p.attributes.value("knockback_resistance")),
+            None => match self.worlds[world].entities.get(&target) {
+                Some(t) => (t.eye_pos(), t.mob().map_or(0.0, |m| m.attributes.value("knockback_resistance"))),
+                None => return,
+            },
+        };
+        let line = eye.sub(from);
+        let direction = line.normalize();
+        if let Some(particle) = paper_data::registries::id("minecraft:particle_type", "minecraft:sonic_boom") {
+            let mut bytes = Vec::new();
+            VarInt(particle as i32).encode(&mut bytes);
+            for i in 1..line.length_squared().sqrt().floor() as i32 + 7 {
+                let at = from.add(direction.scale(i as f64));
+                let packet = play::LevelParticles { particle: bytes.clone(), override_limiter: false, always_show: false, x: at.x, y: at.y, z: at.z, offset: (0.0, 0.0, 0.0), max_speed: (0.0, 0.0, 0.0), count: 1, randomization: 0 };
+                self.broadcast_near(world, at, 32.0, Bytes::from(encode_packet(&packet)));
+            }
+        }
+        self.warden_sound(world, id, "minecraft:entity.warden.sonic_boom", 3.0);
+        if !self.hurt_entity(world, target, Damage::by("minecraft:sonic_boom", id, pos), BOOM_DAMAGE) {
+            return;
+        }
+        let keep = (1.0 - resistance).max(0.0);
+        let push = Vec3::new(direction.x * BOOM_PUSH.0 * keep, direction.y * BOOM_PUSH.1 * keep, direction.z * BOOM_PUSH.0 * keep);
+        if self.players.contains_key(&target) {
+            // The client moves itself: one motion with the hit's own knockback in it.
+            let away = Vec3::new(direction.x, 0.0, direction.z).normalize().scale(0.4 * keep);
+            let motion = push.add(away).add(Vec3::new(0.0, 0.4 * keep, 0.0));
+            self.send(target, &play::SetEntityMotion { entity_id: VarInt(target), velocity: LpVec3(motion.x, motion.y, motion.z) });
+        } else if let Some(t) = self.worlds[world].entities.get_mut(&target) {
+            t.vel = t.vel.add(push);
+            t.force_sync = true;
+        }
+    }
+
     /// The swing of its arms as it hits (`Warden.doHurtTarget`).
     pub(super) fn warden_strikes(&mut self, world: usize, id: i32) {
+        if let Some(w) = self.warden_mut(world, id) {
+            w.boom_cooldown = BOOM_COOLDOWN;
+        }
         self.entity_event(world, id, 4);
         self.warden_sound(world, id, "minecraft:entity.warden.attack_impact", 10.0);
     }
@@ -527,8 +628,7 @@ impl Server {
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
         let Some(w) = e.mob_mut().and_then(|m| m.warden.as_deref_mut()) else { return };
         if w.attack_target.is_none() && near {
-            w.attack_target = Some(attacker);
-            w.roar_target = None;
+            w.attack(attacker);
             if matches!(w.activity, Activity::Roaring | Activity::Sniffing) {
                 w.start(Activity::Idle, 0);
             }
@@ -615,6 +715,11 @@ impl Server {
             self.warden_disturbed(world, id, shooter.unwrap_or(v.pos));
         }
     }
+}
+
+/// Whether it is charging a sonic boom, and so does not hit.
+pub(super) fn charging(mob: &Mob) -> bool {
+    mob.warden.as_ref().is_some_and(|w| w.boom > 0)
 }
 
 /// The brain of a mob that is a warden.

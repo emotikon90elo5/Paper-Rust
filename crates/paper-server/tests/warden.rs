@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
+use paper_data::items;
 use paper_protocol::packets::play;
+use paper_protocol::types::Slot;
 use paper_server::config::{Difficulty, GameMode};
 use paper_server::server::player::Location;
 use paper_server::server::survival::Damage;
@@ -247,5 +249,35 @@ fn the_warden_goes_to_what_it_hears_and_sniffs_players_out() {
     assert_eq!(brain(&server, id, |w| w.activity), Some(Activity::Sniffing));
     wait_reading(&mut alice, "it to smell her", Duration::from_secs(30), || anger(&server, id) > 0);
     assert!(brain(&server, id, |w| w.disturbance.is_some()).unwrap());
+    server.stop();
+}
+
+#[test]
+fn the_warden_booms_at_what_it_cannot_reach() {
+    let server = server();
+    server.handle.run(|s| s.set_game_rule(0, "natural_health_regeneration", paper_data::game_rules::Value::Bool(false))).unwrap();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    move_player(&server, player, 0.5, 40.5);
+    let id = spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    hold_still(&server, id);
+    // In armour, which is no help.
+    let armour = ["diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots"].map(|n| items::id(&format!("minecraft:{n}")).unwrap() as i32);
+    server.handle.run(move |s| (0..4).for_each(|i| s.set_inventory_slot(player, 5 + i as usize, Slot::of(armour[i], 1)))).unwrap();
+    move_player(&server, player, 0.5, 4.5);
+    assert!(hurt(&server, id, player, 1.0));
+    move_player(&server, player, 0.5, 10.5);
+    alice.clear_backlog();
+    // (Once she sees it, so that she sees it charge.)
+    wait_reading(&mut alice, "her to see it", TIMEOUT, || server.handle.run(move |s| s.worlds[0].entities[&id].viewers.contains(&player)).unwrap());
+    with_brain(&server, id, |w| w.boom_cooldown = 0);
+    alice.find(TIMEOUT, |e: &play::EntityEvent| e.entity_id == id && e.status == 62).expect("the charge");
+    assert_eq!(health(&server, player), 20.0, "not before it has charged");
+    let thrown = alice.find(TIMEOUT, |m: &play::SetEntityMotion| m.entity_id.0 == player && m.velocity.2 > 2.0).expect("the throw");
+    assert!(thrown.velocity.1 > 0.0, "up too: {}", thrown.velocity.1);
+    assert_eq!(health(&server, player), 10.0, "armour does not help");
+    // And not again at once: it waits once the boom is over.
+    wait_reading(&mut alice, "it to recover", TIMEOUT, || brain(&server, id, |w| w.boom_cooldown > 0) == Some(true));
+    assert_eq!(health(&server, player), 10.0);
     server.stop();
 }
