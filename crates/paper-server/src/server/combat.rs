@@ -1025,10 +1025,14 @@ impl Server {
                 None => self.worlds[world].rules.bool("block_explosion_drop_decay"),
             };
             let drops = self.worlds[world].rules.bool("block_drops");
-            let left = crate::plugins::events::on_explode(self, world, source, center, list.clone(), decay);
+            let share = if decay { 1.0 / radius } else { 1.0 };
+            let left = crate::plugins::events::on_explode(self, world, source, center, list.clone(), decay, share);
             let cancelled = left.is_none();
             // (Fire can still only catch where blocks were broken.)
-            list = left.unwrap_or(list);
+            let share = left.as_ref().map_or(share, |(_, share)| *share);
+            list = left.map_or(list, |(blocks, _)| blocks);
+            // The loot is rolled for the radius that share belongs to, as CraftBukkit does.
+            let loot_radius = (share < 1.0).then(|| 1.0 / share.max(0.0));
             for &(x, y, z) in list.iter().filter(|_| !cancelled) {
                 let Some(state) = self.worlds[world].block_at(x, y, z) else { continue };
                 if blocks::is_air(state) {
@@ -1053,7 +1057,7 @@ impl Server {
                     continue;
                 }
                 if drops {
-                    self.drop_block_loot(world, pos, state, None, if decay { Some(radius) } else { None });
+                    self.drop_block_loot(world, pos, state, None, loot_radius);
                 }
                 if self.set_block_and_update(world, pos, blocks::AIR) {
                     broken += 1;

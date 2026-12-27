@@ -381,19 +381,23 @@ public final class HostEvents {
         final org.bukkit.ExplosionResult result = org.bukkit.ExplosionResult.valueOf(Values.str(args, "result", "DESTROY"));
         final Object source = args.get("entity");
         final org.bukkit.entity.Entity entity = source instanceof Map<?, ?> ref ? io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(ref)) : null;
+        final float share = (float) Values.f64(args, "yield", 1.0);
         final boolean cancelled;
         final List<Block> left;
+        final float shareLeft;
         if (entity != null) {
-            final org.bukkit.event.entity.EntityExplodeEvent event = new org.bukkit.event.entity.EntityExplodeEvent(entity, at, blocks, 1.0f, result);
+            final org.bukkit.event.entity.EntityExplodeEvent event = new org.bukkit.event.entity.EntityExplodeEvent(entity, at, blocks, share, result);
             event.callEvent();
             cancelled = event.isCancelled();
             left = event.blockList();
+            shareLeft = event.getYield();
         } else {
             final Block block = at.getBlock();
-            final org.bukkit.event.block.BlockExplodeEvent event = new org.bukkit.event.block.BlockExplodeEvent(block, block.getState(), blocks, 1.0f, result);
+            final org.bukkit.event.block.BlockExplodeEvent event = new org.bukkit.event.block.BlockExplodeEvent(block, block.getState(), blocks, share, result);
             event.callEvent();
             cancelled = event.isCancelled();
             left = event.blockList();
+            shareLeft = event.getYield();
         }
         final List<Object> out = new ArrayList<>();
         for (final Block b : left) {
@@ -401,7 +405,7 @@ public final class HostEvents {
                 out.add(List.of((long) b.getX(), (long) b.getY(), (long) b.getZ()));
             }
         }
-        return Values.of("cancelled", cancelled, "blocks", out);
+        return Values.of("cancelled", cancelled, "blocks", out, "yield", (double) shareLeft);
     }
 
     /**

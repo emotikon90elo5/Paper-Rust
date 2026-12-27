@@ -196,18 +196,20 @@ pub fn on_interact_entity(server: &mut Server, id: i32, target: i32, hand: i32, 
 }
 
 /// An explosion is about to break blocks (`EntityExplodeEvent`, or `BlockExplodeEvent` when
-/// no entity caused it): the blocks plugins leave it, or `None` if they cancelled it.
-pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center: crate::world::entity::Vec3, blocks: Vec<(i32, i32, i32)>, decay: bool) -> Option<Vec<(i32, i32, i32)>> {
+/// no entity caused it): the blocks plugins leave it and the share of them that drops their
+/// loot (`yield_`, at first), or `None` if they cancelled it.
+pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center: crate::world::entity::Vec3, blocks: Vec<(i32, i32, i32)>, decay: bool, yield_: f32) -> Option<(Vec<(i32, i32, i32)>, f32)> {
     let source = source.filter(|s| server.players.contains_key(s) || server.worlds[world].entities.contains_key(s));
     let event = if source.is_some() { "EntityExplodeEvent" } else { "BlockExplodeEvent" };
     if !listens(server, event) {
-        return Some(blocks);
+        return Some((blocks, yield_));
     }
     let mut args = bmap! {
         "world" => server.worlds[world].name.clone(),
         "x" => center.x, "y" => center.y, "z" => center.z,
         "blocks" => Value::List(blocks.iter().map(|(x, y, z)| Value::List(vec![(*x).into(), (*y).into(), (*z).into()])).collect()),
         "result" => if decay { "DESTROY_WITH_DECAY" } else { "DESTROY" },
+        "yield" => yield_,
     };
     if let Some(s) = source {
         args.set("entity", entity_ref(server, s));
@@ -215,11 +217,14 @@ pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center
     let method = if source.is_some() { "event.entity_explode" } else { "event.block_explode" };
     match fire(server, event, method, args) {
         Some(result) if result.bool("cancelled") == Some(true) => None,
-        Some(result) => match result.list("blocks") {
-            Some(left) => Some(left.iter().filter_map(|b| Some((b.at(0).as_i64()? as i32, b.at(1).as_i64()? as i32, b.at(2).as_i64()? as i32))).collect()),
-            None => Some(blocks),
-        },
-        None => Some(blocks),
+        Some(result) => {
+            let blocks = match result.list("blocks") {
+                Some(left) => left.iter().filter_map(|b| Some((b.at(0).as_i64()? as i32, b.at(1).as_i64()? as i32, b.at(2).as_i64()? as i32))).collect(),
+                None => blocks,
+            };
+            Some((blocks, result.f64("yield").map_or(yield_, |y| y as f32)))
+        }
+        None => Some((blocks, yield_)),
     }
 }
 

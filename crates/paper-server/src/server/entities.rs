@@ -148,6 +148,8 @@ impl Server {
     pub fn block_loot(&mut self, state: u32, tool: Option<&Slot>, explosion_radius: Option<f32>) -> Vec<Slot> {
         match paper_data::physics::loot_table(blocks::block_of_state(state).name) {
             Some(table) if self.loot.available() => self.loot.roll(table, &LootContext { tool, block_state: Some(state), explosion_radius, ..Default::default() }),
+            // (Most tables' `survives_explosion`.)
+            Some(_) if explosion_radius.is_some_and(|r| rand::thread_rng().gen::<f32>() > 1.0 / r) => Vec::new(),
             Some(_) => super::loot::fallback_block_drop(state),
             None => Vec::new(),
         }
