@@ -1,5 +1,6 @@
 //! The pre-play life of a connection: handshake, status, login and configuration.
 
+use crate::access::AccessLists;
 use super::{auth, core_pack, play, Shared};
 use anyhow::{anyhow, bail, Context, Result};
 use paper_protocol::codec::{ByteArray, Decode, Encode, Reader, VarInt};
@@ -41,6 +42,8 @@ pub(super) struct LoginResult {
     pub virtual_host: String,
     /// The extra connections of a client with the Paper-RS Boost mod.
     pub boost: Option<Arc<super::boost::Streams>>,
+    /// Why the login was to be refused, if plugins let the player in all the same.
+    pub let_in: Option<crate::access::Refusal>,
 }
 
 /// Why the pre-play phase ended without a player.
@@ -452,7 +455,8 @@ async fn login_flow(conn: &mut Connection, shared: &Arc<Shared>, intention: Inte
     }
 
     // --- may this player join? (plugins may change the verdict: PlayerLoginEvent) ---
-    let verdict = shared.access.read().check_login(&profile, conn.addr.ip(), shared.player_count.load(Ordering::Relaxed), props);
+    let verdict = AccessLists::check_login_now(&shared.access, &profile, conn.addr.ip(), shared.player_count.load(Ordering::Relaxed), props);
+    let refusal = verdict.as_ref().err().map(|(refusal, _)| *refusal);
     let verdict = if shared.plugin_host.read().is_some() {
         let (to_main, profile, address, host) = (shared.to_main.clone(), profile.clone(), conn.addr.ip().to_string(), intention.server_address.clone());
         let decided = tokio::task::spawn_blocking(move || {
@@ -498,7 +502,8 @@ async fn login_flow(conn: &mut Connection, shared: &Arc<Shared>, intention: Inte
         }
     }
 
-    configuration_flow(conn, shared, profile, intention.server_address, boost).await
+    let login = configuration_flow(conn, shared, profile, intention.server_address, boost).await?;
+    Ok(login.map(|login| LoginResult { let_in: refusal, ..login }))
 }
 
 /// Asks whether the client has the Paper-RS Boost mod; with it, the streams it may open.
@@ -620,5 +625,5 @@ async fn configuration_flow(conn: &mut Connection, shared: &Arc<Shared>, profile
             other => handle_common(other, &mut settings, &mut brand),
         }
     }
-    Ok(Some(LoginResult { profile, settings, brand, virtual_host, boost }))
+    Ok(Some(LoginResult { profile, settings, brand, virtual_host, boost, let_in: None }))
 }

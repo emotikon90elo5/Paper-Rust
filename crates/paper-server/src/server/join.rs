@@ -2,6 +2,7 @@
 
 use super::player::{ChunkView, KeepAlive, Location, Player, INVENTORY_SLOTS};
 use super::{JoinRequest, Kicked, Server};
+use crate::access::AccessLists;
 use crate::config::GameMode;
 use paper_protocol::codec::{ByteArray, VarInt};
 use paper_protocol::packets::play;
@@ -13,11 +14,24 @@ use std::time::Instant;
 
 impl Server {
     pub(super) fn handle_join(&mut self, request: JoinRequest) {
-        let JoinRequest { entity_id, profile, settings, brand, virtual_host, conn } = request;
+        let JoinRequest { entity_id, profile, settings, brand, virtual_host, conn, let_in } = request;
+
+        // Whether the player may join was decided at the login; the server may have filled up,
+        // or the player been banned, since. A refusal plugins overruled then still is.
+        let existing = self.by_uuid.get(&profile.uuid).copied();
+        let others = self.players.len() - existing.is_some() as usize;
+        let verdict = AccessLists::check_login_now(&self.shared.access, &profile, conn.addr.ip(), others, &self.config.properties);
+        if let Err((refusal, reason)) = verdict {
+            if let_in != Some(refusal) {
+                log::info!("Disconnecting {} ({}): {}", profile.name, conn.addr, reason.to_plain());
+                conn.disconnect(&reason);
+                return;
+            }
+        }
 
         // A second login with the same identity replaces the first, as in vanilla. Plugins hear
         // of it, but cannot keep the first: there would be two of the player.
-        if let Some(existing) = self.by_uuid.get(&profile.uuid).copied() {
+        if let Some(existing) = existing {
             let reason = Component::translatable("multiplayer.disconnect.duplicate_login", vec![]);
             let leave = self.leave_message(existing);
             let (reason, leave) = crate::plugins::events::on_kick(self, existing, &reason, &leave, "DUPLICATE_LOGIN").unwrap_or((reason, leave));

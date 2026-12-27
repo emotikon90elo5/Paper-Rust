@@ -38,6 +38,7 @@ pub(super) async fn run(conn: Connection, login: LoginResult, shared: Arc<Shared
         brand: login.brand,
         virtual_host: login.virtual_host,
         conn: PlayerConn::new(tx, addr, queued.clone(), shared.outgoing.clone(), login.boost),
+        let_in: login.let_in,
     };
     if shared.to_main.send(MainTask::Join(Box::new(request))).is_err() {
         return;

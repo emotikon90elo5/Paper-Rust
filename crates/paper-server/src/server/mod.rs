@@ -109,6 +109,8 @@ pub struct JoinRequest {
     pub brand: Option<String>,
     pub virtual_host: String,
     pub conn: PlayerConn,
+    /// Why the login was to be refused, if plugins let the player in all the same.
+    pub let_in: Option<crate::access::Refusal>,
 }
 
 /// A player kicked while a plugin runs, who leaves once the work it runs for is done.
