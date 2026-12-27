@@ -487,7 +487,8 @@ impl PaperRsConfig {
 /// Everything the server is configured with.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The server directory all relative paths resolve against.
+    /// The server directory all relative paths resolve against. [`Config::load`] makes it
+    /// absolute: the plugin host runs in it, and would resolve a relative one a second time.
     pub root: PathBuf,
     pub properties: ServerProperties,
     pub paper: PaperRsConfig,
@@ -495,9 +496,10 @@ pub struct Config {
 
 impl Config {
     pub fn load(root: &Path) -> Result<Self> {
+        let root = std::env::current_dir().and_then(|cwd| std::path::absolute(cwd.join(root))).with_context(|| format!("resolving {}", root.display()))?;
         let properties = ServerProperties::load(&root.join("server.properties"))?;
         let paper = PaperRsConfig::load(&root.join("config").join("paper-rs.toml"))?;
-        Ok(Self { root: root.to_path_buf(), properties, paper })
+        Ok(Self { root, properties, paper })
     }
 
     /// A configuration for tests: offline mode, ephemeral port, plugins disabled.
@@ -598,6 +600,26 @@ mod tests {
         // Java: "hello".hashCode() == 99162322
         p.level_seed = "hello".into();
         assert_eq!(p.seed(), 99162322);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_root_becomes_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        // A path from the current directory to a temporary one, without changing directory.
+        let temp = std::env::temp_dir().canonicalize().unwrap().join(format!("paper-rs-config-{}", std::process::id()));
+        fs::create_dir_all(&temp).unwrap();
+        let up: PathBuf = cwd.canonicalize().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(temp.strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+
+        let config = Config::load(&relative).unwrap();
+        // The plugin host runs in the root, so what it is given must not depend on the
+        // directory the server was started from.
+        let plugins = config.resolve("plugins");
+        assert!(plugins.is_absolute(), "{}", plugins.display());
+        assert_eq!(config.root.canonicalize().unwrap(), temp);
+        fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]
