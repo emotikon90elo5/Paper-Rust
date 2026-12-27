@@ -254,6 +254,8 @@ fn skulls_on_soul_blocks_make_a_wither() {
         let id = skulls[1];
         server.handle.run(move |s| s.set_block_and_update(0, id, blocks::AIR)).unwrap();
         give(&server, Slot::of(paper_data::items::id("minecraft:wither_skeleton_skull").unwrap() as i32, 1));
+        // (In two steps: the first place is further away than a player may move at once.)
+        alice.move_to(16.0, -60.0, 10.0);
         alice.move_to(id.x as f64 - 1.5, -60.0, id.z as f64 + 0.5);
         let against = BlockPos::new(id.x - up.0, id.y - up.1, id.z - up.2);
         let face = match up {
