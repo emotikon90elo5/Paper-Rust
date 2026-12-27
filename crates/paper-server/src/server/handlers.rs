@@ -841,6 +841,11 @@ impl Server {
     /// A command typed by a player (without the slash).
     pub fn handle_player_command(&mut self, id: i32, command: &str) {
         let Some(player) = self.players.get(&id) else { return };
+        // As in chat: a line break would write lines of its own into the log.
+        if !command.chars().all(super::chat::is_allowed_chat_char) {
+            self.kick(id, &Component::translatable("multiplayer.disconnect.illegal_characters", vec![]), "ILLEGAL_CHARACTERS");
+            return;
+        }
         log::info!("{} issued server command: /{command}", player.name());
         let Some(command) = crate::plugins::events::on_command_preprocess(self, id, command) else { return };
         self.dispatch_command(&CommandSource::Player(id), &command);

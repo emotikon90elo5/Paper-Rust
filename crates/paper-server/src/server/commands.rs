@@ -323,7 +323,7 @@ impl Server {
 /// horizontal axis are centred on the block, as in vanilla.
 pub(super) fn parse_coordinate(token: &str, base: f64, center: bool) -> Option<f64> {
     if let Some(offset) = token.strip_prefix('~') {
-        return if offset.is_empty() { Some(base) } else { offset.parse::<f64>().ok().map(|o| base + o) };
+        return if offset.is_empty() { Some(base) } else { offset.parse::<f64>().ok().map(|o| base + o).filter(|v| v.is_finite()) };
     }
     let value: f64 = token.parse().ok()?;
     if !value.is_finite() {
@@ -1232,6 +1232,9 @@ mod tests {
         assert_eq!(parse_coordinate("~-2", 7.5, true), Some(5.5));
         assert_eq!(parse_coordinate("abc", 0.0, true), None);
         assert_eq!(parse_coordinate("NaN", 0.0, true), None);
+        for token in ["~nan", "~inf", "~-infinity", "~1e999"] {
+            assert_eq!(parse_coordinate(token, 0.0, true), None, "{token}");
+        }
         assert_eq!(parse_block_coordinate("~1", -3), Some(-2));
         assert_eq!(parse_block_coordinate("-0.5", 0), Some(-1));
     }

@@ -5,7 +5,7 @@ use paper_protocol::packets::play;
 use paper_protocol::text::Component;
 
 /// Characters vanilla refuses in chat: the section sign, control characters and DEL.
-fn is_allowed_chat_char(c: char) -> bool {
+pub(super) fn is_allowed_chat_char(c: char) -> bool {
     c != '§' && c >= ' ' && c != '\u{7F}'
 }
 

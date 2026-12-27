@@ -157,3 +157,14 @@ fn movement_that_is_too_quick_goes_back() {
     assert_eq!(at(&server).x, start.x + 300.0);
     server.stop();
 }
+
+#[test]
+fn a_command_cannot_forge_log_lines() {
+    let server = start_server(|_| {});
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.command("list\n[00:00:00 INFO]: Steve was made an operator");
+    let kicked: play::Disconnect = alice.find(TIMEOUT, |_: &play::Disconnect| true).expect("kicked");
+    assert_eq!(kicked.reason.0["translate"], "multiplayer.disconnect.illegal_characters");
+    server.stop();
+}
