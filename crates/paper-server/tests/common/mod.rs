@@ -61,6 +61,9 @@ pub struct Client {
     /// Registries received during configuration: (registry, entry ids).
     pub registries: Vec<(String, Vec<String>)>,
     pub tag_registries: Vec<String>,
+    pub tags: Vec<paper_protocol::packets::common::RegistryTags>,
+    /// The data of the entries that carry any (plugins' own).
+    pub registry_data: Vec<(String, paper_nbt::Tag)>,
     pub brand: Option<String>,
 }
 
@@ -80,6 +83,8 @@ impl Client {
             backlog: Default::default(),
             registries: Vec::new(),
             tag_registries: Vec::new(),
+            tags: Vec::new(),
+            registry_data: Vec::new(),
             brand: None,
         }
     }
@@ -198,11 +203,13 @@ impl Client {
                 c.send(&configuration::ServerboundSelectKnownPacks { packs: p.packs });
             } else if id == configuration::RegistryData::ID {
                 let p: configuration::RegistryData = decode(&frame);
-                assert!(p.entries.iter().all(|(_, data)| data.is_none()), "known-pack entries carry no data");
+                assert!(p.entries.iter().all(|(id, data)| data.is_none() || !id.starts_with("minecraft:")), "known-pack entries carry no data");
+                c.registry_data.extend(p.entries.iter().filter_map(|(id, data)| Some((id.clone(), data.clone()?))));
                 c.registries.push((p.registry, p.entries.into_iter().map(|(id, _)| id).collect()));
             } else if id == configuration::UpdateTags::ID {
                 let p: configuration::UpdateTags = decode(&frame);
-                c.tag_registries = p.registries.into_iter().map(|r| r.registry).collect();
+                c.tag_registries = p.registries.iter().map(|r| r.registry.clone()).collect();
+                c.tags = p.registries;
             } else if id == configuration::CustomPayload::ID {
                 let p: configuration::CustomPayload = decode(&frame);
                 if p.channel == "minecraft:brand" {

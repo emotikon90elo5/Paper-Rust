@@ -3310,3 +3310,57 @@ fn plugins_show_dialogs_and_hear_their_clicks() {
     alice.expect::<play::ClearDialog>();
     server.stop();
 }
+
+#[test]
+fn plugins_add_enchantments_and_dialogs_to_the_registries() {
+    use paper_nbt::Tag;
+    let Some(server) = plugin_server("registries") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let entry = |registry: &str, name: &str| {
+        let (_, entries) = alice.registries.iter().find(|(r, _)| r == registry).unwrap();
+        entries.iter().position(|e| e == name).unwrap_or_else(|| panic!("{name} in {registry}")) as i32
+    };
+    // After the vanilla entries, with their data.
+    let lifesteal = entry("minecraft:enchantment", "papertest:lifesteal");
+    assert_eq!(lifesteal, paper_data::synced::SYNCED_REGISTRIES.iter().find(|(r, _)| *r == "minecraft:enchantment").unwrap().1.len() as i32);
+    let welcome = entry("minecraft:dialog", "papertest:welcome");
+    let data = |name: &str| alice.registry_data.iter().find(|(id, _)| id == name).unwrap().1.as_compound().unwrap().clone();
+    let definition = data("papertest:lifesteal");
+    assert_eq!(definition.get("max_level"), Some(&Tag::Int(3)), "the entry add handler's");
+    assert_eq!(definition.get("supported_items").and_then(Tag::as_str), Some("#minecraft:enchantable/sweeping"));
+    assert_eq!(data("papertest:welcome").get("type").and_then(Tag::as_str), Some("minecraft:notice"));
+    let tags = &alice.tags.iter().find(|r| r.registry == "minecraft:enchantment").unwrap().tags;
+    for tag in ["minecraft:exclusive_set/damage", "minecraft:in_enchanting_table"] {
+        assert!(tags.iter().find(|(name, _)| name == tag).unwrap().1.contains(&lifesteal), "{tag}");
+    }
+
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    alice.command("registrytest info");
+    assert_eq!(next_text(&mut alice), "max 3 name Lifesteal sharpness true sword true tagged true refused painting,item tags");
+    alice.command("registrytest give");
+    assert_eq!(next_text(&mut alice), "level 3");
+    let sword = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory[36].clone()).unwrap();
+    assert_eq!(paper_server::server::loot::enchantment_level(Some(&sword), "papertest:lifesteal"), 3);
+    alice.command("registrytest dialog");
+    assert_eq!(alice.expect::<play::ShowDialog>(), play::ShowDialog::Registered(welcome));
+    // The id is written down, so items keep the enchantment whatever plugins do later.
+    let file = server.handle.run(|s| std::fs::read_to_string(s.config.root.join("paper-rs-registries.json")).unwrap()).unwrap();
+    assert!(file.contains("papertest:lifesteal"), "{file}");
+    let root = server.handle.run(|s| s.config.root.clone()).unwrap();
+    server.stop();
+
+    // Without the plugin the enchantment stays, under its id, so the item is unharmed.
+    let server = start_server(|c| {
+        c.root = root;
+        c.paper.plugins.enabled = false;
+    });
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let (_, entries) = alice.registries.iter().find(|(r, _)| r == "minecraft:enchantment").unwrap();
+    assert_eq!(entries[lifesteal as usize], "papertest:lifesteal");
+    let sword = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory[36].clone()).unwrap();
+    assert_eq!(paper_server::server::loot::enchantment_level(Some(&sword), "papertest:lifesteal"), 3);
+    server.stop();
+}

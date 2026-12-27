@@ -147,6 +147,8 @@ public final class Host implements Bridge.Handler {
         io.papermc.paperrs.host.registry.HostEnchantment.setInfo(Values.map(this.welcome.get("enchantments")));
         // Initialise the classes holding registry constants here, on the main thread, before
         // any plugin code can touch them from another thread.
+        // What the bootstrappers add to registries and tags, before anything reads them.
+        io.papermc.paperrs.host.registry.RegistryAdditions.apply(this.server::call);
         HostRegistryAccess.instance().lockReferenceHolders();
 
         LaunchEntryPointHandler.INSTANCE.enter(Entrypoint.PLUGIN);

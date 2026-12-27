@@ -218,6 +218,15 @@ public final class HostData {
         }
     }
 
+    /** Adds the entries plugins added to a registry, in their id order. */
+    public void add(final String registry, final List<String> entries) {
+        this.registries.get(registry).addAll(entries);
+    }
+
+    public void setTag(final String registry, final String tag, final List<String> entries) {
+        this.tags.computeIfAbsent(registry, key -> new LinkedHashMap<>()).put(tag, entries);
+    }
+
     /** Entry ids of a registry ({@code minecraft:block}), or null if unknown. */
     public List<String> registry(String id) {
         return this.registries.get(id);

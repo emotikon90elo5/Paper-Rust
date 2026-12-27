@@ -18,6 +18,7 @@ pub mod block_updates;
 pub mod borders;
 pub(crate) mod chat;
 pub mod commands;
+pub mod custom_registries;
 pub mod dialogs;
 mod handlers;
 mod join;
@@ -325,6 +326,8 @@ pub struct Server {
     /// Vanilla's data files (loot tables, recipes, ...), when the server jar is available.
     pub vanilla: Option<Arc<crate::vanilla::VanillaData>>,
     pub loot: loot::LootTables,
+    /// What plugins added to the registries; set once.
+    pub custom_registries: Option<custom_registries::Installed>,
     /// Villager and wandering trader trades from the vanilla data.
     pub trades: villagers::Trades,
     /// Crafting and smelting recipes from the vanilla data.
@@ -422,6 +425,7 @@ impl Server {
             keys,
             legacy_keys: Default::default(),
             config_packets: ConfigPackets::build(),
+            plugin_config_packets: Default::default(),
             access: RwLock::new(access),
             player_count: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
@@ -566,6 +570,7 @@ impl Server {
             workers,
             io,
             loot: loot::LootTables::new(vanilla.clone()),
+            custom_registries: None,
             trades: villagers::Trades::new(vanilla.clone()),
             recipes: vanilla.as_ref().map(|v| Arc::new(recipes::Recipes::load(v))),
             damage_types: survival::load_damage_types(vanilla.as_deref()),

@@ -591,7 +591,7 @@ async fn authenticate(conn: &mut Connection, shared: &Arc<Shared>, name: &str) -
 }
 
 async fn configuration_flow(conn: &mut Connection, shared: &Arc<Shared>, profile: GameProfile, virtual_host: String, boost: Option<Arc<super::boost::Streams>>) -> Result<Option<LoginResult>> {
-    let packets = &shared.config_packets;
+    let packets = shared.plugin_config_packets.get().unwrap_or(&shared.config_packets);
     let mut settings = ClientSettings::default();
     let mut brand = None;
 

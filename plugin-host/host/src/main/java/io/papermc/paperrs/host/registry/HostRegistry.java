@@ -57,6 +57,24 @@ public final class HostRegistry<T extends Keyed> implements Registry<T> {
         tags.forEach((tag, values) -> this.tags.put(tag, values.stream().map(NamespacedKey::fromString).toList()));
     }
 
+    /** Adds entries plugins made, after those of the data. */
+    synchronized void add(final List<String> ids) {
+        for (final String id : ids) {
+            final NamespacedKey key = NamespacedKey.fromString(id);
+            this.ordinals.put(key, this.keys.size());
+            this.keys.add(key);
+        }
+    }
+
+    /** Gives an added entry its own object, instead of one the factory makes. */
+    synchronized void put(final NamespacedKey key, final T value) {
+        this.cache.put(key, value);
+    }
+
+    synchronized void setTag(final String tag, final List<String> entries) {
+        this.tags.put(tag, entries.stream().map(NamespacedKey::fromString).toList());
+    }
+
     public RegistryKey<T> registryKey() {
         return this.registryKey;
     }

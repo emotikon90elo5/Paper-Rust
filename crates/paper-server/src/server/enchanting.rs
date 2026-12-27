@@ -68,10 +68,11 @@ fn enchantment_set(v: &Value) -> Option<Vec<i32>> {
 }
 
 impl Enchantments {
-    pub fn load(data: &VanillaData) -> Self {
+    pub fn load(data: &VanillaData, custom: &[(String, Value)]) -> Self {
         let mut defs: Vec<EnchantmentDef> = data
             .registry("enchantment")
             .into_iter()
+            .chain(custom.iter().cloned())
             .filter_map(|(name, v)| {
                 let id = paper_data::synced::id("minecraft:enchantment", &name)?;
                 let cost = |key: &str| (v[key]["base"].as_i64().unwrap_or(1) as i32, v[key]["per_level_above_first"].as_i64().unwrap_or(0) as i32);

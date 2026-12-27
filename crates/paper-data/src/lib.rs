@@ -321,6 +321,7 @@ pub mod items {
 /// Registries synchronised to clients, their tags, and related configuration data.
 pub mod synced {
     use super::*;
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
     include!(concat!(env!("OUT_DIR"), "/synced.rs"));
 
@@ -332,26 +333,62 @@ pub mod synced {
         tags: HashMap<&'static str, HashMap<&'static str, &'static [i32]>>,
     }
 
+    /// What [`extend`] published, which replaces the index of the vanilla data.
+    static EXTENDED: AtomicPtr<Index> = AtomicPtr::new(std::ptr::null_mut());
+
     fn index() -> &'static Index {
+        // SAFETY: only ever null or a leaked `Index`, which lives on and is not changed.
+        match unsafe { EXTENDED.load(Ordering::Acquire).as_ref() } {
+            Some(extended) => extended,
+            None => vanilla(),
+        }
+    }
+
+    fn vanilla() -> &'static Index {
         static INDEX: OnceLock<Index> = OnceLock::new();
-        INDEX.get_or_init(|| {
-            let mut registries: HashMap<&'static str, (&'static [&'static str], HashMap<&'static str, i32>)> = HashMap::default();
-            for (registry, names) in SYNCED_REGISTRIES {
-                let mut ids = HashMap::default();
-                for (i, name) in names.iter().enumerate() {
-                    ids.entry(*name).or_insert(i as i32);
-                }
-                registries.entry(*registry).or_insert((*names, ids));
+        INDEX.get_or_init(build)
+    }
+
+    fn build() -> Index {
+        let mut registries: HashMap<&'static str, (&'static [&'static str], HashMap<&'static str, i32>)> = HashMap::default();
+        for (registry, names) in SYNCED_REGISTRIES {
+            let mut ids = HashMap::default();
+            for (i, name) in names.iter().enumerate() {
+                ids.entry(*name).or_insert(i as i32);
             }
-            let mut tags: HashMap<&'static str, HashMap<&'static str, &'static [i32]>> = HashMap::default();
-            for (registry, list) in TAGS {
-                let of = tags.entry(*registry).or_default();
-                for (tag, ids) in list.iter() {
-                    of.entry(*tag).or_insert(*ids);
-                }
+            registries.entry(*registry).or_insert((*names, ids));
+        }
+        let mut tags: HashMap<&'static str, HashMap<&'static str, &'static [i32]>> = HashMap::default();
+        for (registry, list) in TAGS {
+            let of = tags.entry(*registry).or_default();
+            for (tag, ids) in list.iter() {
+                of.entry(*tag).or_insert(*ids);
             }
-            Index { registries, tags }
-        })
+        }
+        Index { registries, tags }
+    }
+
+    /// Adds what plugins added to the vanilla data: `entries` (registry, name) after a
+    /// registry's own, in order, and `tags` (registry, tag, ids), each replacing the tag of
+    /// that name. Replaces what an earlier call added. The server calls this before any
+    /// player is told the registries; what it takes is kept for the life of the process.
+    pub fn extend(entries: &[(String, String)], tags: &[(String, String, Vec<i32>)]) {
+        fn keep(s: &str) -> &'static str {
+            Box::leak(s.to_owned().into_boxed_str())
+        }
+        let mut index = build();
+        for (registry, name) in entries {
+            let Some((names, ids)) = index.registries.get_mut(registry.as_str()) else { continue };
+            let name = keep(name);
+            let mut all = names.to_vec();
+            ids.insert(name, all.len() as i32);
+            all.push(name);
+            *names = Box::leak(all.into_boxed_slice());
+        }
+        for (registry, tag, ids) in tags {
+            index.tags.entry(keep(registry)).or_default().insert(keep(tag), Box::leak(ids.clone().into_boxed_slice()));
+        }
+        EXTENDED.store(Box::leak(Box::new(index)), Ordering::Release);
     }
 
     /// Entries of a synchronised registry in network id order.

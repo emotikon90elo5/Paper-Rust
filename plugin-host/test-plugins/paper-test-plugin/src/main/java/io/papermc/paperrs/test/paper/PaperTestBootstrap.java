@@ -11,6 +11,7 @@ import net.kyori.adventure.text.Component;
 public final class PaperTestBootstrap implements PluginBootstrap {
     @Override
     public void bootstrap(final BootstrapContext context) {
+        RegistryTest.bootstrap(context);
         context.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             event.registrar().register(Commands.literal("dice")
                 .then(Commands.argument("sides", IntegerArgumentType.integer(1, 100))

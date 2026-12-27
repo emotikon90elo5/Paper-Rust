@@ -13,12 +13,11 @@ use paper_protocol::text::json_to_nbt;
 
 /// The id of the registry dialog called `key`.
 fn registered(key: &str) -> Option<i32> {
-    let (_, entries) = paper_data::synced::SYNCED_REGISTRIES.iter().find(|(registry, _)| *registry == "minecraft:dialog")?;
-    entries.iter().position(|entry| *entry == key).map(|i| i as i32)
+    paper_data::synced::id("minecraft:dialog", key)
 }
 
 /// Turns the SNBT strings of a converted dialog into the tags they stand for.
-fn expand_snbt(tag: &mut Tag) -> Result<()> {
+pub(super) fn expand_snbt(tag: &mut Tag) -> Result<()> {
     match tag {
         Tag::List(items) => items.iter_mut().try_for_each(expand_snbt),
         Tag::Compound(c) => {

@@ -58,7 +58,7 @@ pub fn welcome(server: &Server) -> Value {
 
 /// Vanilla's enchantment definitions the API exposes (`Enchantment#getMaxLevel`,
 /// `conflictsWith`, `canEnchantItem`), read from the game data when it is available.
-fn enchantment_info(server: &Server) -> Value {
+pub(crate) fn enchantment_info(server: &Server) -> Value {
     let Some(vanilla) = server.vanilla.as_ref() else { return Value::Null };
     let resolve = |registry: &str, list: Option<&serde_json::Value>| -> Vec<Value> {
         let names: Vec<String> = match list {
@@ -648,6 +648,7 @@ fn chunk_generated(server: &Server, world: usize, pos: crate::world::chunk::Chun
 pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> {
     match method {
         m if m.starts_with("dialog.") => crate::server::dialogs::api(server, method, args),
+        "registry.apply" => crate::server::custom_registries::api(server, args),
         // --- players ---
         // `Player.getStatistic`/`setStatistic`: a stat type and key.
         // Online or offline players (by uuid).
