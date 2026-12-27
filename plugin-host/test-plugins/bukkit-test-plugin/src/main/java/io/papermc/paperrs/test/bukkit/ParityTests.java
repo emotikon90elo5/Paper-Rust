@@ -44,6 +44,7 @@ final class ParityTests implements CommandExecutor, Listener {
     private Player watched;
     private int runs;
     private boolean retired;
+    private boolean keepFromSwimming;
 
     ParityTests(final JavaPlugin plugin) {
         this.plugin = plugin;
@@ -102,6 +103,11 @@ final class ParityTests implements CommandExecutor, Listener {
                 this.runs = 0;
             }
             case "epoch" -> sender.sendMessage("epoch: " + this.epoch((Player) sender));
+            case "guard" -> sender.sendMessage("guard: " + String.join(", ", this.guard((Player) sender)));
+            case "noswim" -> {
+                this.keepFromSwimming = true;
+                sender.sendMessage("noswim: ok");
+            }
             // Hangs the main thread, as a deadlocked plugin does.
             case "hang" -> {
                 this.plugin.getLogger().info("hanging");
@@ -114,6 +120,109 @@ final class ParityTests implements CommandExecutor, Listener {
             }
         }
         return true;
+    }
+
+    /** What protection plugins such as WorldGuard ask; what is not as on Paper. */
+    @SuppressWarnings("deprecation")
+    private List<String> guard(final Player player) {
+        final List<String> wrong = new java.util.ArrayList<>();
+        // Profiles by name: a player online, and an offline-mode server's strangers.
+        final var online = Bukkit.createProfile(player.getName());
+        if (!online.completeFromCache() || !player.getUniqueId().equals(online.getId())) {
+            wrong.add("profile of a player online " + online);
+        }
+        final var stranger = Bukkit.createProfile("Stranger");
+        final UUID offline = UUID.nameUUIDFromBytes("OfflinePlayer:Stranger".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (stranger.isComplete() || !stranger.completeFromCache() || !offline.equals(stranger.getId())) {
+            wrong.add("profile of a stranger " + stranger);
+        }
+        if (Bukkit.createProfile(offline).completeFromCache() || Bukkit.createProfile("Stranger").completeFromCache(true)) {
+            wrong.add("profile of nobody known");
+        }
+        // Bans.
+        final org.bukkit.BanList<com.destroystokyo.paper.profile.PlayerProfile> bans = Bukkit.getBanList(org.bukkit.BanList.Type.PROFILE);
+        final java.util.Date until = new java.util.Date((System.currentTimeMillis() / 1000 + 3600) * 1000);
+        bans.addBan("Stranger", "griefing", until, null);
+        final org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile> ban = bans.getBanEntry(stranger);
+        if (ban == null || !"griefing".equals(ban.getReason()) || !until.equals(ban.getExpiration()) || !"(Unknown)".equals(ban.getSource()) || !ban.getTarget().equals("Stranger")
+            || !Bukkit.getOfflinePlayer("Stranger").isBanned() || bans.getEntries().size() != 1 || Bukkit.getBannedPlayers().size() != 1) {
+            wrong.add("ban " + ban);
+        } else {
+            ban.setReason("worse");
+            ban.save();
+            if (!"worse".equals(bans.getBanEntry("Stranger").getReason())) {
+                wrong.add("saved ban");
+            }
+            ban.remove();
+        }
+        if (bans.isBanned("Stranger")) {
+            wrong.add("still banned");
+        }
+        Bukkit.banIP("10.1.2.3");
+        if (!Bukkit.getIPBans().equals(java.util.Set.of("10.1.2.3")) || !Bukkit.getBanList(io.papermc.paper.ban.BanListType.IP).isBanned("10.1.2.3")) {
+            wrong.add("banned addresses " + Bukkit.getIPBans());
+        }
+        Bukkit.unbanIP("10.1.2.3");
+        if (!Bukkit.getIPBans().isEmpty()) {
+            wrong.add("address still banned");
+        }
+        // Redstone power: next to a block of redstone, and next to a conductor a torch powers.
+        final org.bukkit.block.Block block = player.getLocation().getBlock().getRelative(0, 6, 0);
+        final org.bukkit.block.Block source = block.getRelative(1, 0, 0);
+        if (block.isBlockIndirectlyPowered() || block.isBlockPowered()) {
+            wrong.add("power from nothing");
+        }
+        source.setType(Material.REDSTONE_BLOCK);
+        if (!block.isBlockIndirectlyPowered() || block.isBlockPowered()) {
+            wrong.add("power of a redstone block");
+        }
+        source.setType(Material.AIR);
+        block.getRelative(0, -2, 0).setType(Material.STONE);
+        block.getRelative(0, -1, 0).setType(Material.REDSTONE_TORCH);
+        if (!block.isBlockPowered()) {
+            wrong.add("strong power of a torch");
+        }
+        block.getRelative(0, -1, 0).setType(Material.AIR);
+        block.getRelative(0, -2, 0).setType(Material.AIR);
+        // Entities.
+        final org.bukkit.entity.Pig pig = player.getWorld().spawn(block.getLocation(), org.bukkit.entity.Pig.class);
+        final boolean before = pig.hasSaddle();
+        pig.getEquipment().setItem(org.bukkit.inventory.EquipmentSlot.SADDLE, new ItemStack(Material.SADDLE));
+        if (before || !pig.hasSaddle()) {
+            wrong.add("saddle");
+        }
+        pig.remove();
+        try {
+            player.remove();
+            wrong.add("removed a player");
+        } catch (final UnsupportedOperationException e) {
+            if (!e.getMessage().contains("use Player#kickPlayer instead")) {
+                wrong.add(e.getMessage());
+            }
+        }
+        if (!Bukkit.getDatapackManager().getPack("vanilla").isEnabled() || Bukkit.getServerConfig().isProxyEnabled()) {
+            wrong.add("server configuration");
+        }
+        player.playEffect(player.getLocation(), org.bukkit.Effect.SMOKE, org.bukkit.block.BlockFace.UP);
+        return wrong;
+    }
+
+    /** A falling block lands. */
+    @EventHandler
+    public void onChangeBlock(final org.bukkit.event.entity.EntityChangeBlockEvent event) {
+        if (event.getEntity() instanceof final org.bukkit.entity.FallingBlock falling && !event.getTo().isAir()) {
+            Bukkit.broadcast(Component.text("landed " + falling.getBlockData().getAsString() + " drops=" + falling.getDropItem()));
+        }
+    }
+
+    @EventHandler
+    public void onSwim(final org.bukkit.event.entity.EntityToggleSwimEvent event) {
+        final Player player = (Player) event.getEntity();
+        player.sendMessage("swim " + event.isSwimming() + " from " + player.isSwimming() + " " + player.getPose() + " " + player.getHeight());
+        if (this.keepFromSwimming) {
+            this.keepFromSwimming = false;
+            event.setCancelled(true);
+        }
     }
 
     private String watchedState() {

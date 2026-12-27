@@ -488,6 +488,27 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
         this.server.send("player.stop_sound", args);
     }
 
+    // --- effects -------------------------------------------------------------------------------
+
+    /** {@code CraftPlayer#playEffect}: a level event only this player sees and hears. */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void playEffect(final Location loc, final org.bukkit.Effect effect, final int data) {
+        this.levelEvent(loc, effect, Values.of("data", data));
+    }
+
+    @Override
+    public <T> void playEffect(final Location loc, final org.bukkit.Effect effect, final @Nullable T data) {
+        this.levelEvent(loc, effect, io.papermc.paperrs.host.world.HostWorld.effectData(effect, data));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void levelEvent(final Location loc, final org.bukkit.Effect effect, final Map<String, Object> data) {
+        final Map<String, Object> args = this.args("x", loc.getBlockX(), "y", loc.getBlockY(), "z", loc.getBlockZ(), "event", effect.getId());
+        args.putAll(data);
+        this.server.send("player.level_event", args);
+    }
+
     // --- fake blocks ---------------------------------------------------------------------------
 
     @Override
@@ -889,6 +910,9 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     @Override
     public double getEyeHeight() {
+        if (this.isSwimming() || this.isGliding()) {
+            return 0.4;
+        }
         return this.isSneaking() ? 1.27 : 1.62;
     }
 
@@ -1112,6 +1136,25 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
     @Override
     public void setGliding(final boolean gliding) {
         this.refresh(this.server.call("player.set", this.args("gliding", gliding)));
+    }
+
+    @Override
+    public boolean isSwimming() {
+        return Values.bool(this.state, "swimming", false);
+    }
+
+    /** {@code LivingEntity#setSwimming}: plugins hear {@code EntityToggleSwimEvent} first, as on Paper. */
+    @Override
+    public void setSwimming(final boolean swimming) {
+        if (swimming != this.isSwimming() && new org.bukkit.event.entity.EntityToggleSwimEvent(this, swimming).callEvent()) {
+            this.refresh(this.server.call("player.set", this.args("swimming", swimming)));
+        }
+    }
+
+    /** Players cannot be removed, only kicked, as on Paper. */
+    @Override
+    public void remove() {
+        throw new UnsupportedOperationException(String.format("Cannot remove player %s, use Player#kickPlayer instead.", this.getName()));
     }
 
     @Override
@@ -1440,6 +1483,42 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
     }
 
     @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final java.util.@Nullable Date expires, final @Nullable String source) {
+        return this.ban(reason, expires, source, true);
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final java.time.@Nullable Instant expires, final @Nullable String source) {
+        return this.ban(reason, expires, source, true);
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final @Nullable Duration duration, final @Nullable String source) {
+        return this.ban(reason, duration, source, true);
+    }
+
+    /** {@code CraftPlayer#ban}: on the server's list, then off the server if asked. */
+    @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final java.util.@Nullable Date expires, final @Nullable String source, final boolean kickPlayer) {
+        final org.bukkit.ban.ProfileBanList bans = this.server.getBanList(org.bukkit.BanList.Type.PROFILE);
+        final E entry = bans.addBan((org.bukkit.profile.PlayerProfile) this.getPlayerProfile(), reason, expires, source);
+        if (kickPlayer) {
+            this.kickPlayer(reason);
+        }
+        return entry;
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final java.time.@Nullable Instant expires, final @Nullable String source, final boolean kickPlayer) {
+        return this.ban(reason, expires == null ? null : java.util.Date.from(expires), source, kickPlayer);
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super PlayerProfile>> E ban(final @Nullable String reason, final @Nullable Duration duration, final @Nullable String source, final boolean kickPlayer) {
+        return this.ban(reason, duration == null ? null : java.time.Instant.now().plus(duration), source, kickPlayer);
+    }
+
+    @Override
     public boolean isBanned() {
         return Values.bool(this.offlineInfo(), "banned", false);
     }
@@ -1520,6 +1599,9 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     @Override
     public double getHeight() {
+        if (this.isSwimming() || this.isGliding()) {
+            return 0.6;
+        }
         return this.isSneaking() ? 1.5 : 1.8;
     }
 
@@ -1874,6 +1956,12 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
         }
         if (this.isSleeping()) {
             return org.bukkit.entity.Pose.SLEEPING;
+        }
+        if (this.isSwimming()) {
+            return org.bukkit.entity.Pose.SWIMMING;
+        }
+        if (this.isGliding()) {
+            return org.bukkit.entity.Pose.FALL_FLYING;
         }
         return this.isSneaking() ? org.bukkit.entity.Pose.SNEAKING : org.bukkit.entity.Pose.STANDING;
     }

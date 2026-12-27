@@ -450,6 +450,11 @@ fn set(server: &mut Server, id: i32, args: &Value) -> Result<()> {
         p.glide_ticks = 0;
         p.metadata_dirty = true;
     }
+    // `LivingEntity.setSwimming` (the host has asked plugins); it lasts while they could swim.
+    if let Some(b) = args.bool("swimming") {
+        p.swimming = b;
+        p.metadata_dirty = true;
+    }
     if let Some(v) = args.i32("xp_level") {
         p.xp_level = v.max(0);
         experience = true;

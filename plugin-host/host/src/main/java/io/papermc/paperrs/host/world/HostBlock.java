@@ -211,6 +211,22 @@ public final class HostBlock extends AbstractBlock {
         return this.getType().isAir();
     }
 
+    /** {@code getDirectSignalTo}: whether a neighbour powers the block strongly. */
+    @Override
+    public boolean isBlockPowered() {
+        return Values.i32(Values.map(this.power()), "direct", 0) > 0;
+    }
+
+    /** {@code hasNeighborSignal}: whether any neighbour powers the block. */
+    @Override
+    public boolean isBlockIndirectlyPowered() {
+        return Values.bool(Values.map(this.power()), "neighbor", false);
+    }
+
+    private Object power() {
+        return this.world.server().call("world.block_power", Values.of("world", this.world.getName(), "x", this.x, "y", this.y, "z", this.z));
+    }
+
     @Override
     public boolean isLiquid() {
         final Material type = this.getType();

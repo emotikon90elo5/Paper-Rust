@@ -202,6 +202,26 @@ pub(super) fn change_border(b: &mut crate::world::Border, args: &Value) -> Vec<b
     packets
 }
 
+fn ban_uuid(args: &Value) -> Result<uuid::Uuid> {
+    Ok(args.str("uuid").ok_or_else(|| anyhow!("missing uuid"))?.parse()?)
+}
+
+fn ban_value(b: &crate::access::BanEntry) -> Value {
+    bmap! { "uuid" => b.uuid.to_string(), "name" => b.name.clone(), "created" => b.created.clone(), "source" => b.source.clone(), "expires" => b.expires.clone(), "reason" => b.reason.clone() }
+}
+
+fn ip_ban_value(b: &crate::access::IpBanEntry) -> Value {
+    bmap! { "ip" => b.ip.clone(), "created" => b.created.clone(), "source" => b.source.clone(), "expires" => b.expires.clone(), "reason" => b.reason.clone() }
+}
+
+/// The data of a level event (`Effect`): a number, or a block state (`state`) as its id.
+fn effect_data(args: &Value) -> Result<i32> {
+    Ok(match args.str("state") {
+        Some(state) => blocks::parse_state(state).ok_or_else(|| anyhow!("invalid block state {state}"))? as i32,
+        None => args.i32("data").unwrap_or(0),
+    })
+}
+
 /// The state of a player the host caches. The host refreshes its copy whenever this changes.
 pub fn player_state(server: &Server, p: &Player) -> Value {
     let mut out = player_state_fields(server, p);
@@ -209,7 +229,7 @@ pub fn player_state(server: &Server, p: &Player) -> Value {
     if let Some(w) = server.worlds.get(p.world) {
         use crate::server::survival::{box_in_fluid, point_in_fluid, Fluid};
         use crate::world::entity::{Aabb, Vec3};
-        let height = if p.gliding { 0.6 } else if p.sneaking { 1.5 } else { 1.8 };
+        let height = p.height();
         let area = Aabb::new(Vec3::new(p.loc.x - 0.3, p.loc.y, p.loc.z - 0.3), Vec3::new(p.loc.x + 0.3, p.loc.y + height, p.loc.z + 0.3));
         let (x, y, z) = (p.loc.x.floor() as i32, p.loc.y.floor() as i32, p.loc.z.floor() as i32);
         let at_feet = w.block_at(x, y, z).map_or("minecraft:air", |s| blocks::block_of_state(s).name);
@@ -255,6 +275,7 @@ fn player_state_fields(server: &Server, p: &Player) -> Value {
         "sneaking" => p.sneaking,
         "sprinting" => p.sprinting,
         "gliding" => p.gliding,
+        "swimming" => p.is_swimming(),
         "blocking" => server.blocking_slot(p.entity_id).is_some(),
         "flying" => p.flying,
         "allow_flight" => p.allow_flight,
@@ -947,10 +968,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             let world = world_index(server, args)?;
             let (x, y, z) = block_xyz(args)?;
             let pos = paper_protocol::codec::BlockPos::new(x, y, z);
-            let data = match args.str("state") {
-                Some(state) => blocks::parse_state(state).ok_or_else(|| anyhow!("invalid block state {state}"))? as i32,
-                None => args.i32("data").unwrap_or(0),
-            };
+            let data = effect_data(args)?;
             let packet = play::LevelEvent { event: args.i32("event").unwrap_or(0), pos, data, global: false };
             let radius = args.f64("radius").unwrap_or(64.0);
             let (cx, cy, cz) = (args.f64("at_x").unwrap_or(x as f64), args.f64("at_y").unwrap_or(y as f64), args.f64("at_z").unwrap_or(z as f64));
@@ -969,6 +987,14 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             let players = server.players.values().filter(|p| p.world == world).count();
             let block_entities: usize = w.chunks.values().map(|c| c.block_entities.len()).sum();
             Ok(bmap! { "entities" => (w.entities.len() + players) as i64, "players" => players as i64, "block_entities" => block_entities as i64 })
+        }
+        // `Player#playEffect`: the level event for this player alone.
+        "player.level_event" => {
+            let id = player_id(server, args)?;
+            let (x, y, z) = block_xyz(args)?;
+            let data = effect_data(args)?;
+            server.players[&id].conn.send(&play::LevelEvent { event: args.i32("event").unwrap_or(0), pos: paper_protocol::codec::BlockPos::new(x, y, z), data, global: false });
+            Ok(Value::Null)
         }
         "player.block_change" => {
             // Player#sendBlockChange: only this player sees the block (until the chunk resends it).
@@ -1191,6 +1217,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             }
             applied.map(|n| Value::Int(n as i64))
         }
+        "world.block_power" => Ok(super::block_support::power(server, world_index(server, args)?, block_xyz(args)?)),
         "world.can_survive" => Ok(super::block_support::can_survive(server, world_index(server, args)?, block_xyz(args)?, args.str("state").unwrap_or(""))?),
         "world.block_entity" => {
             // A block entity as saved (named NBT, with its id and position), or null.
@@ -1742,6 +1769,40 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             "tick" => server.tick as i64,
             "online" => server.players.len(),
         }),
+        // The ban lists (`BanList`): `ip`, or `uuid` and `name`, say whose ban is meant.
+        "server.bans" => {
+            let access = server.shared.access.read();
+            Ok(Value::List(if args.bool("ips") == Some(true) {
+                access.ip_bans().map(ip_ban_value).collect()
+            } else {
+                access.player_bans().map(ban_value).collect()
+            }))
+        }
+        "server.ban_of" => {
+            let access = server.shared.access.read();
+            Ok(match args.str("ip") {
+                Some(ip) => access.ip_bans().find(|b| b.ip == ip).map_or(Value::Null, ip_ban_value),
+                None => access.ban_of(ban_uuid(args)?).map_or(Value::Null, ban_value),
+            })
+        }
+        // Bans, in place of a ban there was, and answers the ban.
+        "server.put_ban" => {
+            let text = |key: &str| args.str(key).map(str::to_owned);
+            let terms = crate::access::BanTerms { created: text("created"), source: text("source"), expires: text("expires"), reason: text("reason") };
+            if let Some(ip) = args.str("ip") {
+                return Ok(ip_ban_value(&server.shared.access.write().put_ip_ban(ip, terms)));
+            }
+            let uuid = ban_uuid(args)?;
+            let name = args.str("name").map(str::to_owned).or_else(|| server.players.get(server.by_uuid.get(&uuid)?).map(|p| p.name().to_owned())).or_else(|| server.user_cache.by_uuid(uuid).map(|e| e.name.clone()));
+            Ok(ban_value(&server.shared.access.write().put_ban(uuid, &name.unwrap_or_default(), terms)))
+        }
+        "server.pardon" => {
+            match args.str("ip") {
+                Some(ip) => server.shared.access.write().pardon_ip(ip),
+                None => server.shared.access.write().pardon_uuid(ban_uuid(args)?),
+            };
+            Ok(Value::Null)
+        }
         "server.whitelist" => {
             let access = server.shared.access.read();
             Ok(bmap! {

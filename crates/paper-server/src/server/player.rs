@@ -304,6 +304,8 @@ pub struct Player {
     /// Gliding with an elytra (shared flag 7), and for how many ticks (`fallFlyTicks`).
     pub gliding: bool,
     pub glide_ticks: i32,
+    /// Swimming (shared flag 4); see [`Player::is_swimming`].
+    pub swimming: bool,
     pub op_level: u8,
     pub display_name: Option<Component>,
     pub list_name: Option<Component>,
@@ -512,8 +514,26 @@ impl Player {
         self.attributes.value("max_health") as f32
     }
 
+    /// `Player.isSwimming`: flying players and spectators do not, whatever the flag says.
+    pub fn is_swimming(&self) -> bool {
+        self.swimming && !self.flying && self.game_mode != GameMode::Spectator
+    }
+
+    /// How tall the player is in their pose: lying flat to swim or glide, sneaking, standing.
+    pub fn height(&self) -> f64 {
+        if self.is_swimming() || self.gliding {
+            0.6
+        } else if self.sneaking {
+            1.5
+        } else {
+            1.8
+        }
+    }
+
     pub fn eye_height(&self) -> f64 {
-        if self.sneaking {
+        if self.is_swimming() || self.gliding {
+            0.4
+        } else if self.sneaking {
             1.27
         } else {
             1.62

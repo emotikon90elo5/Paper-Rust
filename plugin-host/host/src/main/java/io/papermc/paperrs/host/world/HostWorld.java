@@ -1248,15 +1248,12 @@ public final class HostWorld extends AbstractWorld {
             "at_x", location.getX(), "at_y", location.getY(), "at_z", location.getZ(), "event", effect.getId(), "data", data, "radius", (double) radius));
     }
 
-    /** Data objects as {@code CraftEffect#getDataValue} turns them into a number (a block as its state). */
-    @Override
-    @SuppressWarnings("deprecation")
-    public <T> void playEffect(final Location location, final org.bukkit.Effect effect, final @Nullable T data, final int radius) {
+    /** An effect's data as {@code CraftEffect#getDataValue} turns it into a number: {@code data}, or a block as its {@code state}. */
+    public static Map<String, Object> effectData(final org.bukkit.Effect effect, final @Nullable Object data) {
         if (data != null && (effect.getData() == null || !effect.getData().isAssignableFrom(data.getClass()))) {
             throw new IllegalArgumentException(data.getClass().getName() + " data cannot be used for the " + effect + " effect");
         }
-        final Map<String, Object> args = Values.of("world", this.name, "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ(),
-            "at_x", location.getX(), "at_y", location.getY(), "at_z", location.getZ(), "event", effect.getId(), "radius", (double) radius);
+        final Map<String, Object> args = Values.of();
         switch (data) {
             case null -> args.put("data", 0);
             case org.bukkit.block.data.BlockData block -> args.put("state", block.getAsString());
@@ -1274,6 +1271,15 @@ public final class HostWorld extends AbstractWorld {
             case Boolean value -> args.put("data", value ? 1 : 0);
             default -> args.put("data", 0);
         }
+        return args;
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public <T> void playEffect(final Location location, final org.bukkit.Effect effect, final @Nullable T data, final int radius) {
+        final Map<String, Object> args = Values.of("world", this.name, "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ(),
+            "at_x", location.getX(), "at_y", location.getY(), "at_z", location.getZ(), "event", effect.getId(), "radius", (double) radius);
+        args.putAll(effectData(effect, data));
         this.server.call("world.level_event", args);
     }
 

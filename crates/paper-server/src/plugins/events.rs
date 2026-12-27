@@ -55,7 +55,7 @@ fn state_mark(p: &crate::server::player::Player) -> u64 {
     let mut h = foldhash::fast::FixedState::with_seed(0).build_hasher();
     (p.world, p.loc.x.to_bits(), p.loc.y.to_bits(), p.loc.z.to_bits(), p.loc.yaw.to_bits(), p.loc.pitch.to_bits(), p.on_ground).hash(&mut h);
     (p.game_mode.id(), p.op_level, p.health.to_bits(), p.food, p.saturation.to_bits(), p.exhaustion.to_bits(), p.keep_alive.latency).hash(&mut h);
-    (p.sneaking, p.sprinting, p.gliding, p.flying, p.allow_flight, p.held_slot, p.dead).hash(&mut h);
+    (p.sneaking, p.sprinting, p.gliding, p.swimming, p.flying, p.allow_flight, p.held_slot, p.dead).hash(&mut h);
     (p.fire_ticks, p.air, p.xp_level, p.xp_progress.to_bits(), p.xp_total, p.invulnerable_time, p.last_hurt.to_bits()).hash(&mut h);
     (p.fall_distance.to_bits(), p.absorption.to_bits(), p.sleep_ticks, p.portal_cooldown, p.vehicle, p.using_item, p.sleeping).hash(&mut h);
     (p.open_menu.as_ref().map(|m| m.window_id), p.last_attacker, p.resource_pack_status).hash(&mut h);
