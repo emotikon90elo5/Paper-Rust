@@ -207,9 +207,9 @@ public final class HostEntity implements HostProxies.Backed {
         return Values.bool(this.state(), "persistent", false);
     }
 
-    /** A chest boat's chest ({@code ChestBoat#getInventory}); other holders' are not supported yet. */
+    /** A chest boat's, chest minecart's or hopper minecart's chest; other holders' are not supported yet. */
     public org.bukkit.inventory.Inventory getInventory() {
-        if (!(this.self instanceof org.bukkit.entity.ChestBoat)) {
+        if (!(this.self instanceof org.bukkit.entity.ChestBoat || this.self instanceof org.bukkit.entity.minecart.StorageMinecart || this.self instanceof org.bukkit.entity.minecart.HopperMinecart)) {
             final Class<?> api = this.type.getEntityClass();
             throw io.papermc.paperrs.host.Unsupported.method((api == null ? "Entity" : api.getSimpleName()) + "#getInventory");
         }

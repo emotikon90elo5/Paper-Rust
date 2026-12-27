@@ -2420,6 +2420,37 @@ pub fn on_entity_place(server: &mut Server, world: usize, entity: i32, player: i
     }
 }
 
+/// `VehicleUpdateEvent`: the vehicle `vehicle` has had its tick.
+pub fn on_vehicle_update(server: &mut Server, world: usize, vehicle: i32) {
+    if !listens(server, "VehicleUpdateEvent") || !server.worlds[world].entities.contains_key(&vehicle) {
+        return;
+    }
+    let args = bmap! { "world" => server.worlds[world].name.clone(), "entity" => actor_value(server, world, vehicle) };
+    fire(server, "VehicleUpdateEvent", "event.vehicle_update", args);
+}
+
+/// `VehicleEntityCollisionEvent`: the vehicle `vehicle` touches the player or entity `other`.
+/// Returns whether they push each other.
+pub fn on_vehicle_entity_collision(server: &mut Server, world: usize, vehicle: i32, other: i32) -> bool {
+    if !listens(server, "VehicleEntityCollisionEvent") || !server.worlds[world].entities.contains_key(&vehicle) {
+        return true;
+    }
+    let args = bmap! { "entity" => actor_value(server, world, vehicle), "other" => actor_value(server, world, other) };
+    match fire(server, "VehicleEntityCollisionEvent", "event.vehicle_entity_collision", args) {
+        Some(result) => result.bool("cancelled") != Some(true),
+        None => true,
+    }
+}
+
+/// `VehicleBlockCollisionEvent`: the vehicle `vehicle` ran into the block at `pos`.
+pub fn on_vehicle_block_collision(server: &mut Server, world: usize, vehicle: i32, pos: BlockPos) {
+    if !listens(server, "VehicleBlockCollisionEvent") || !server.worlds[world].entities.contains_key(&vehicle) {
+        return;
+    }
+    let args = bmap! { "world" => server.worlds[world].name.clone(), "entity" => actor_value(server, world, vehicle), "x" => pos.x, "y" => pos.y, "z" => pos.z };
+    fire(server, "VehicleBlockCollisionEvent", "event.vehicle_block_collision", args);
+}
+
 /// `VehicleMoveEvent`: the vehicle `vehicle` moved (or turned) from `from` (x, y, z, yaw,
 /// pitch) to where it is.
 pub fn on_vehicle_move(server: &mut Server, world: usize, vehicle: i32, from: (f64, f64, f64, f32, f32)) {

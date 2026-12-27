@@ -449,6 +449,9 @@ impl Server {
         let id = self.spawn_mob_unannounced(world, name, pos, reason)?;
         if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Mob(_))) {
             crate::plugins::events::on_creature_spawn(self, world, id, reason);
+        } else if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Minecart(_))) && !crate::plugins::events::on_vehicle_create(self, world, id) {
+            self.worlds[world].remove_entity(id);
+            return None;
         } else if self.worlds[world].entities.get(&id).is_some_and(crate::world::entity::announced_plainly) && !self.keep_spawned(world, id) {
             return None;
         }
@@ -465,6 +468,7 @@ impl Server {
                 "minecraft:experience_orb" => EntityKind::ExperienceOrb { value: 1 },
                 "minecraft:end_crystal" => EntityKind::Crystal { beam_target: None, show_bottom: true },
                 n if super::boats::is_boat(n) => super::boats::boat_kind(n),
+                n if super::minecarts::is_minecart(n) => super::minecarts::minecart_kind(n),
                 // Projectiles, still until given a velocity (or a fireball a direction).
                 "minecraft:fireball" | "minecraft:small_fireball" | "minecraft:dragon_fireball" => EntityKind::Thrown { item: Slot::EMPTY, owner: None, gravity: 0.0, left_owner: false },
                 "minecraft:arrow" | "minecraft:spectral_arrow" => EntityKind::Arrow { damage: 2.0, owner: None, in_ground: false, life: 0, pickup: false, critical: false },

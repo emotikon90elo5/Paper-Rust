@@ -369,6 +369,9 @@ impl Server {
         if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Boat { .. })) {
             return self.hurt_boat(world, id, &damage, amount);
         }
+        if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Minecart(_))) {
+            return self.hurt_minecart(world, id, &damage, amount);
+        }
         if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Hanging(_))) {
             return self.hurt_hanging(world, id, &damage, amount);
         }

@@ -551,6 +551,8 @@ pub enum EntityKind {
     /// its driver moves, and a chest boat's chest.
     /// `last`: where it was after its last tick (x, y, z, yaw, pitch), for `VehicleMoveEvent`.
     Boat { damage: f32, hurt_time: i32, hurt_dir: i32, paddles: (bool, bool), chest: Option<Box<EntityChest>>, last: Option<(f64, f64, f64, f32, f32)> },
+    /// A minecart of any kind (see `server::minecarts`).
+    Minecart(Box<crate::server::minecarts::Minecart>),
     Mob(Box<Mob>),
     Arrow { damage: f64, owner: Option<i32>, in_ground: bool, life: i32, pickup: bool, critical: bool },
     /// A falling block: the block, ticks fallen, and how far (anvils hurt by it).
@@ -739,10 +741,11 @@ impl Entity {
         }
     }
 
-    /// A chest boat's chest.
+    /// The chest of a chest boat or of a chest or hopper minecart.
     pub fn chest(&self) -> Option<&EntityChest> {
         match &self.kind {
             EntityKind::Boat { chest: Some(chest), .. } => Some(chest),
+            EntityKind::Minecart(m) => m.chest.as_ref(),
             _ => None,
         }
     }
@@ -750,6 +753,7 @@ impl Entity {
     pub fn chest_mut(&mut self) -> Option<&mut EntityChest> {
         match &mut self.kind {
             EntityKind::Boat { chest: Some(chest), .. } => Some(chest),
+            EntityKind::Minecart(m) => m.chest.as_mut(),
             _ => None,
         }
     }

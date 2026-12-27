@@ -294,7 +294,8 @@ pub fn set_slots(server: &mut Server, inv: &InvRef, changes: Vec<(usize, Slot)>)
 /// chest boat `entity`. Null for blocks plugins see no inventory of.
 pub fn container_value(server: &Server, world: usize, positions: &[BlockPos], entity: Option<i32>) -> Value {
     if let Some(id) = entity {
-        return bmap! { "type" => "CHEST", "size" => 27i64, "inventory" => InvRef::Entity { world, id }.value(server) };
+        let (ty, size) = entity_chest(server, world, id);
+        return bmap! { "type" => ty, "size" => size as i64, "inventory" => InvRef::Entity { world, id }.value(server) };
     }
     use crate::server::containers::ContainerBlock;
     let Some(state) = positions.first().and_then(|p| server.worlds[world].block_at(p.x, p.y, p.z)) else { return Value::Null };
@@ -393,10 +394,19 @@ pub fn open(server: &mut Server, id: i32, inv: &InvRef, title: Option<Component>
         InvRef::Entity { world, id: boat } => {
             server.unpack_entity_loot(*world, *boat);
             let title = server.entity_display_name(*world, *boat).ok_or_else(|| anyhow!("the chest boat is gone"))?;
-            (MenuKind::EntityChest { world: *world, id: *boat }, "minecraft:generic_9x3".to_owned(), title)
+            let menu = if entity_chest(server, *world, *boat).1 == 5 { "minecraft:hopper" } else { "minecraft:generic_9x3" };
+            (MenuKind::EntityChest { world: *world, id: *boat }, menu.to_owned(), title)
         }
     };
     Ok(server.open_menu(id, kind, &menu, title.unwrap_or(default_title)))
+}
+
+/// Bukkit's inventory type and size of an entity's chest.
+fn entity_chest(server: &Server, world: usize, id: i32) -> (&'static str, usize) {
+    match server.worlds.get(world).and_then(|w| w.entities.get(&id)).and_then(|e| e.chest()).map(|c| c.items.len()) {
+        Some(5) => ("HOPPER", 5),
+        _ => ("CHEST", 27),
+    }
 }
 
 /// Describes the window a player has open, for events and the player state.
@@ -445,7 +455,10 @@ pub fn menu_value(server: &Server, id: i32, kind: Option<&MenuKind>) -> Value {
             let chest = server.worlds[*world].entities.get(mount).and_then(|e| e.mob()).and_then(|m| m.chest.as_ref()).map_or(0, Vec::len);
             ("CHEST".to_owned(), 2 + chest, InvRef::Mount { world: *world, id: *mount }, None)
         }
-        Some(MenuKind::EntityChest { world, id: boat }) => ("CHEST".to_owned(), 27, InvRef::Entity { world: *world, id: *boat }, None),
+        Some(MenuKind::EntityChest { world, id: boat }) => {
+            let (ty, size) = entity_chest(server, *world, *boat);
+            (ty.to_owned(), size, InvRef::Entity { world: *world, id: *boat }, None)
+        }
         Some(MenuKind::Custom { id: cid }) => match server.plugin_data.inventories.get(cid) {
             Some(custom) => (custom.kind.clone(), custom.items.len(), InvRef::Custom(*cid), Some(custom.title.clone())),
             None => ("CHEST".to_owned(), 0, InvRef::Custom(*cid), None),

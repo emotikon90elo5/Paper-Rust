@@ -234,7 +234,7 @@ pub fn entity_value(server: &Server, world: usize, e: &Entity) -> Value {
             }
         }
         EntityKind::Other if e.info.name == "minecraft:lightning_bolt" => out.set("effect", e.flags.visual_only),
-        EntityKind::EyeOfEnder { .. } | EntityKind::Boat { .. } | EntityKind::Other => {}
+        EntityKind::EyeOfEnder { .. } | EntityKind::Boat { .. } | EntityKind::Minecart(_) | EntityKind::Other => {}
     }
     out
 }

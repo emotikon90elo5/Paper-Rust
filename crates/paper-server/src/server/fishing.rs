@@ -278,7 +278,7 @@ impl Server {
             let Some(c) = w.entities.get(&cand).filter(|c| cand != id && !c.removed) else { continue };
             let hookable = match &c.kind {
                 EntityKind::Mob(m) => !m.living.is_dead(),
-                EntityKind::Item { .. } | EntityKind::Boat { .. } => true,
+                EntityKind::Item { .. } | EntityKind::Boat { .. } | EntityKind::Minecart(_) => true,
                 _ => false,
             };
             if hookable {

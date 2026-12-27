@@ -1999,38 +1999,38 @@ final class ApiTests implements Listener, CommandExecutor {
         this.blockEvent(event, "TRANSFORM " + event.getEntityType() + " " + event.getTransformedEntity().getType() + " " + event.getTransformReason());
     }
 
-    // Vehicles: boats only (horses and pigs are ridden in other steps).
+    // Vehicles: boats and minecarts only (horses and pigs are ridden in other steps).
     @EventHandler
     public void onVehicleEnter(final org.bukkit.event.vehicle.VehicleEnterEvent event) {
-        if (event.getVehicle() instanceof org.bukkit.entity.Boat) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Boat || event.getVehicle() instanceof org.bukkit.entity.Minecart) {
             this.blockEvent(event, "ENTER " + event.getVehicle().getType() + " " + event.getEntered().getType());
         }
     }
 
     @EventHandler
     public void onVehicleExit(final org.bukkit.event.vehicle.VehicleExitEvent event) {
-        if (event.getVehicle() instanceof org.bukkit.entity.Boat) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Boat || event.getVehicle() instanceof org.bukkit.entity.Minecart) {
             this.blockEvent(event, "EXIT " + event.getVehicle().getType() + " " + event.getExited().getType());
         }
     }
 
     @EventHandler
     public void onVehicleDamage(final org.bukkit.event.vehicle.VehicleDamageEvent event) {
-        if (event.getVehicle() instanceof org.bukkit.entity.Boat) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Boat || event.getVehicle() instanceof org.bukkit.entity.Minecart) {
             this.blockEvent(event, "VDAMAGE " + event.getVehicle().getType() + " " + (event.getAttacker() == null ? "-" : event.getAttacker().getType()));
         }
     }
 
     @EventHandler
     public void onVehicleDestroy(final org.bukkit.event.vehicle.VehicleDestroyEvent event) {
-        if (event.getVehicle() instanceof org.bukkit.entity.Boat) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Boat || event.getVehicle() instanceof org.bukkit.entity.Minecart) {
             this.blockEvent(event, "VDESTROY " + event.getVehicle().getType() + " " + (event.getAttacker() == null ? "-" : event.getAttacker().getType()));
         }
     }
 
     @EventHandler
     public void onVehicleCreate(final org.bukkit.event.vehicle.VehicleCreateEvent event) {
-        if (event.getVehicle() instanceof org.bukkit.entity.Boat) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Boat || event.getVehicle() instanceof org.bukkit.entity.Minecart) {
             this.blockEvent(event, "VCREATE " + event.getVehicle().getType());
         }
     }
@@ -2039,6 +2039,28 @@ final class ApiTests implements Listener, CommandExecutor {
     public void onVehicleMove(final org.bukkit.event.vehicle.VehicleMoveEvent event) {
         if (event.getVehicle() instanceof org.bukkit.entity.Boat && !event.getFrom().equals(event.getTo())) {
             this.heard("VMOVE " + event.getVehicle().getType());
+        }
+    }
+
+    @EventHandler
+    public void onVehicleUpdate(final org.bukkit.event.vehicle.VehicleUpdateEvent event) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Minecart && !this.blockEvents.contains("VUPDATE MINECART")) {
+            this.heard("VUPDATE " + event.getVehicle().getType());
+        }
+    }
+
+    @EventHandler
+    public void onVehicleCollision(final org.bukkit.event.vehicle.VehicleEntityCollisionEvent event) {
+        final String what = "VCOLLIDE " + event.getVehicle().getType() + " " + event.getEntity().getType();
+        if (event.getVehicle() instanceof org.bukkit.entity.Minecart && !this.blockEvents.contains(what)) {
+            this.blockEvent(event, what);
+        }
+    }
+
+    @EventHandler
+    public void onVehicleBlockCollision(final org.bukkit.event.vehicle.VehicleBlockCollisionEvent event) {
+        if (event.getVehicle() instanceof org.bukkit.entity.Minecart && !this.blockEvents.contains("VBLOCK MINECART STONE")) {
+            this.heard("VBLOCK " + event.getVehicle().getType() + " " + event.getBlock().getType());
         }
     }
 

@@ -26,6 +26,7 @@ mod wind;
 mod beds;
 mod machines;
 mod mining;
+pub mod minecarts;
 pub mod containers;
 pub mod attributes;
 pub mod effects;

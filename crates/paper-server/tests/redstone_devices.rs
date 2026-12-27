@@ -481,7 +481,8 @@ fn dispensers_launch_fireworks_and_wind_charges() {
 fn dispensers_put_minecarts_on_rails() {
     let server = server();
     let _alice = join(&server, "Alice");
-    let rail = blocks::default_state("minecraft:rail").unwrap();
+    // (Along the way the carts are put down, or they would move over to the line of the rail.)
+    let rail = blocks::with_property(blocks::default_state("minecraft:rail").unwrap(), "shape", "east_west").unwrap();
     let kinds = ["minecraft:minecart", "minecraft:chest_minecart", "minecraft:furnace_minecart", "minecraft:tnt_minecart", "minecraft:hopper_minecart", "minecraft:command_block_minecart"];
     for (i, kind) in kinds.iter().copied().enumerate() {
         let z = 2 + 2 * i as i32;
