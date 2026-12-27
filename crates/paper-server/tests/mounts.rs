@@ -160,3 +160,39 @@ fn riders_open_their_mounts_inventory() {
     assert_eq!(screen.entity_id, horse);
     server.stop();
 }
+
+/// An untamed horse throws its rider off by a goal (`RunAroundLikeCrazyGoal`), so one without
+/// AI, or not aware, never does. Each tick it is a matter of chance: enough horses and ticks
+/// make sure of it.
+#[test]
+fn only_horses_that_think_throw_their_riders_off() {
+    const EACH: usize = 30;
+    let server = start_server(|_| {});
+    let (mut alice, _) = join(&server);
+    // Thirty each of ordinary horses, some without AI and some not aware, ridden by pigs.
+    let (horses, start) = server
+        .handle
+        .run(|s| {
+            let horses: Vec<i32> = (0..3 * EACH)
+                .map(|i| {
+                    let at = Vec3::new((i % 10) as f64 * 1.5 + 0.75, -60.0, (i / 10) as f64 * 1.5 + 0.75);
+                    let horse = s.spawn_mob(0, "minecraft:horse", at, SpawnReason::Command).unwrap();
+                    let pig = s.spawn_mob(0, "minecraft:pig", at, SpawnReason::Command).unwrap();
+                    let flags = &mut s.worlds[0].entities.get_mut(&horse).unwrap().flags;
+                    flags.no_ai = i / EACH == 1;
+                    flags.unaware = i / EACH == 2;
+                    assert!(s.mount(0, pig, horse));
+                    horse
+                })
+                .collect();
+            (horses, s.worlds[0].age)
+        })
+        .unwrap();
+    wait_reading(&mut alice, "60 ticks", || server.handle.run(move |s| s.worlds[0].age >= start + 60).unwrap());
+    let ridden = server.handle.run(move |s| horses.iter().map(|h| s.worlds[0].entities.get(h).is_some_and(|e| !e.passengers.is_empty())).collect::<Vec<bool>>()).unwrap();
+    let count = |kind: usize| ridden[kind * EACH..(kind + 1) * EACH].iter().filter(|r| **r).count();
+    assert!(count(0) < EACH, "ordinary horses throw riders off");
+    assert_eq!(count(1), EACH, "horses without AI keep their riders");
+    assert_eq!(count(2), EACH, "horses that are not aware keep their riders");
+    server.stop();
+}

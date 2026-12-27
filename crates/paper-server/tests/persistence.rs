@@ -197,7 +197,7 @@ fn saved_entities_keep_their_riders_and_what_is_not_understood() {
         assert_eq!(robots.len(), 2, "{saved:?}");
         assert!(robots.contains(&unread), "as it was: {robots:?}");
         assert_eq!(find("minecraft:armor_stand")[0].bool("ShowArms"), Some(true));
-        assert_eq!(find("minecraft:horse")[0].list("Passengers").map(<[Tag]>::len), Some(1));
+        assert_eq!(find("minecraft:horse")[0].list("Passengers").map(<[Tag]>::len), Some(1), "the skeleton is saved with the horse in run {run}: {saved:?}");
         assert!(find("minecraft:skeleton").is_empty(), "saved with the horse only");
     }
     let _ = std::fs::remove_dir_all(&root);

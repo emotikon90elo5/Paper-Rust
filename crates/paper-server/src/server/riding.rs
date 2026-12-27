@@ -345,11 +345,12 @@ impl Server {
 
     /// `RunAroundLikeCrazyGoal`: an untamed horse with a player on it runs about, and now and
     /// then either gives in (more likely the higher its temper) or throws the player off and
-    /// gets angrier.
+    /// gets angrier. It is a goal, so a horse that does not think (`NoAI`, or not aware) keeps
+    /// its rider.
     fn buck(&mut self, world: usize, vehicle: i32) {
         let Some(v) = self.worlds[world].entities.get(&vehicle) else { return };
         let Some(mob) = v.mob() else { return };
-        if !is_horse(&v.info.name) || mob.tamed || always_tame(&v.info.name) {
+        if !is_horse(&v.info.name) || mob.tamed || always_tame(&v.info.name) || v.flags.no_ai || v.flags.unaware {
             return;
         }
         let Some(&rider) = v.passengers.first() else { return };
