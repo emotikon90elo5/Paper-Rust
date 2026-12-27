@@ -157,3 +157,35 @@ fn chunks_without_starts_stay_without() {
     other.load_structures(x, z, &Compound::new());
     assert_eq!(describe(&other, x, z), describe(g, x, z));
 }
+
+/// Starts far from everything in use leave the cache, but not before what became of them is
+/// saved.
+#[test]
+fn starts_are_forgotten_once_they_are_saved() {
+    let Some(g) = fresh(Dimension::Overworld) else { return };
+    let found = g.locate("minecraft:desert_pyramid", 0, 0, 100).expect("a desert pyramid");
+    let (sx, sz) = (found.chunk_x, found.chunk_z);
+    // The start's own box follows its pieces only once it is loaded.
+    let pieces = || g.structure_starts(sx, sz).iter().flat_map(|s| s.pieces()).map(|p| (p.kind, p.bbox)).collect::<Vec<_>>();
+    let new = pieces();
+    // Locating looked at many chunks. Their starts are as the seed has them.
+    assert!(g.cached_structures() > 1);
+    assert!(g.forget_structures(|x, z| (x, z) == (sx, sz)).is_empty());
+    let kept = g.cached_structures();
+    assert!((1..=21).contains(&kept), "{kept} sets have a start in the chunk, or none");
+
+    // The pyramid settles as part of it is placed: it stays until its chunk is saved.
+    region(&g, sx, sz);
+    let settled = pieces();
+    assert_ne!(settled, new);
+    assert!(g.forget_structures(|_, _| false).contains(&(sx, sz)));
+    assert_eq!(pieces(), settled);
+
+    let saved = binary(&g.save_structures(sx, sz));
+    assert!(!g.forget_structures(|_, _| false).contains(&(sx, sz)));
+    assert_eq!(pieces(), new, "forgotten");
+    // What was saved brings it back, and having been loaded it can be forgotten again.
+    g.load_structures(sx, sz, &saved);
+    assert_eq!(pieces(), settled);
+    assert!(!g.forget_structures(|_, _| false).contains(&(sx, sz)));
+}

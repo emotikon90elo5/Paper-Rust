@@ -284,3 +284,53 @@ fn structures_are_located_and_eyes_of_ender_lead_to_strongholds() {
     assert!(none.is_none(), "{none:?}");
     server.stop();
 }
+
+/// Structure starts leave memory with the chunks around them and come back as they were saved
+/// when generation continues next to them.
+#[test]
+fn structure_starts_leave_memory_and_come_back() {
+    if !have_jar() {
+        return;
+    }
+    let root = temp_root("worldgen-starts");
+    let server = start_server(|c| {
+        vanilla(c);
+        c.root = root.clone();
+        c.properties.allow_nether = false;
+        c.paper.world.allow_end = false;
+    });
+    server
+        .handle
+        .run(|s| {
+            let pyramid = |s: &paper_server::server::Server, x: i32, z: i32| {
+                let starts = s.worlds[0].generator.staged().unwrap().inner.structure_starts(x, z);
+                starts.iter().find(|st| st.id() == "minecraft:desert_pyramid").map(|st| st.pieces()[0].bbox)
+            };
+            let cached = |s: &paper_server::server::Server| s.worlds[0].generator.staged().unwrap().inner.cached_structures();
+            let found = s.worlds[0].generator.staged().unwrap().inner.locate("minecraft:desert_pyramid", 0, 0, 100).expect("a desert pyramid");
+            let (x, z) = (found.chunk_x, found.chunk_z);
+            let unsettled = pyramid(s, x, z).unwrap();
+            assert!(s.load_chunk_now(0, ChunkPos::new(x, z)));
+            let settled = pyramid(s, x, z).unwrap();
+            assert_ne!(settled, unsettled, "the pyramid settled as it was placed");
+            let before = cached(s);
+
+            // Nobody needs these chunks: they are saved and leave, and with them the starts.
+            // (Loading chunks elsewhere gives the jobs still running there time to finish.)
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut elsewhere = x + 300;
+            while s.worlds[0].chunks.contains_key(&ChunkPos::new(x, z)) || cached(s) >= before {
+                assert!(Instant::now() < deadline, "{} starts cached, {before} before", cached(s));
+                assert!(s.load_chunk_now(0, ChunkPos::new(elsewhere, z)));
+                elsewhere += 1;
+                s.unload_unused_chunks();
+            }
+
+            // A chunk next to the area that was not generated yet needs the pyramid again.
+            assert!(s.load_chunk_now(0, ChunkPos::new(x + 7, z)));
+            assert_eq!(pyramid(s, x, z), Some(settled), "as it was saved, not as the seed has it");
+        })
+        .expect("the checks pass");
+    server.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

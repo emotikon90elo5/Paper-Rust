@@ -325,6 +325,22 @@ impl WorldGenerator {
         self.structure_start_chunks_inner(chunk_x, chunk_z)
     }
 
+    /// Drops the cached structure starts of the chunks that are not `needed`: those more than
+    /// 8 chunks from any chunk that is loaded, being generated or yet to be saved. A start that
+    /// changed since [`WorldGenerator::save_structures`] last wrote its chunk stays; the chunks
+    /// of such starts are returned. For the others, load the saved `structures` again before
+    /// they are used next, as after a restart (see [`WorldGenerator::load_structures`]).
+    ///
+    /// No chunk near those dropped may be generated or saved during the call.
+    pub fn forget_structures(&self, needed: impl Fn(i32, i32) -> bool) -> std::collections::HashSet<(i32, i32)> {
+        self.structures.forget_starts(needed)
+    }
+
+    /// How many structure starts (and chunks found to have none) are cached.
+    pub fn cached_structures(&self) -> usize {
+        self.structures.cached_starts()
+    }
+
     /// Whether a chunk has any terrain, from the noise alone and without generating it
     /// (vanilla's `isChunkEmpty` for where End gateways lead): a 3x3 grid of its columns.
     pub fn chunk_has_terrain(&self, chunk_x: i32, chunk_z: i32) -> bool {

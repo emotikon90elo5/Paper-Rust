@@ -22,7 +22,7 @@ use crate::generator::WorldGenerator;
 use anyhow::{anyhow, Result};
 use paper_nbt::{Compound, Tag};
 use serde_json::Value;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
 /// `BoundingBox.CODEC`: six ints.
@@ -202,6 +202,7 @@ impl StructureStart {
     /// `addReference`.
     pub fn add_reference(&self) {
         self.references.fetch_add(1, Ordering::Relaxed);
+        self.changed.store(true, Ordering::SeqCst);
     }
 }
 
@@ -230,13 +231,15 @@ impl Structures {
         let pieces = def.generator.load_pieces(gen, x, z, &children)?;
         let bb = BoundingBox::encapsulating(pieces.iter().map(|p| p.bbox())).ok_or_else(|| anyhow!("a start without pieces"))?;
         let bbox = if def.adaptation != super::TerrainAdjustment::None { bb.inflated(12) } else { bb };
-        Ok(StructureStart { structure, id: def.id.clone(), chunk_x: x, chunk_z: z, pieces, bbox, references: AtomicI32::new(get_i32(t, "references")) })
+        Ok(StructureStart { structure, id: def.id.clone(), chunk_x: x, chunk_z: z, pieces, bbox, references: AtomicI32::new(get_i32(t, "references")), changed: AtomicBool::new(false) })
     }
 
     /// The `structures` compound of a chunk.
     pub(crate) fn save_chunk(&self, gen: &WorldGenerator, x: i32, z: i32) -> Compound {
         let mut starts = Compound::new();
         for start in self.starts_in_chunk(gen, x, z) {
+            // Before it is read: what changes meanwhile counts as not saved.
+            start.changed.store(false, Ordering::SeqCst);
             starts.insert(start.id().to_owned(), start.to_nbt());
         }
         let mut references = Compound::new();

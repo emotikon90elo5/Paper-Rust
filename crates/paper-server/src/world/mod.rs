@@ -1017,7 +1017,23 @@ impl World {
                 self.entities.remove(&id);
             }
         }
+        self.forget_structures();
         before - self.chunks.len()
+    }
+
+    /// Drops the structure starts the generator keeps for chunks far from all that is loaded
+    /// or being generated. They were saved with their chunks (the write queue counts: reads
+    /// look there first) and are read again when a chunk near them is generated.
+    fn forget_structures(&self) {
+        let Some(g) = self.generator.staged() else { return };
+        // By squares of 16 chunks: starts matter up to 8 chunks away, so those in the squares
+        // around a chunk stay.
+        let jobs = self.locked.iter().chain(&self.generating).chain(&self.decorating).chain(&self.finalizing);
+        let squares: FastSet<(i32, i32)> = self.chunks.keys().chain(self.proto.keys()).chain(jobs).map(|pos| (pos.x >> 4, pos.z >> 4)).collect();
+        let near: FastSet<(i32, i32)> = squares.iter().flat_map(|(x, z)| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (x + dx, z + dz)))).collect();
+        let needed = |x: i32, z: i32| near.contains(&(x >> 4, z >> 4));
+        let unsaved = g.inner.forget_structures(needed);
+        self.structures_read.lock().retain(|pos, _| needed(pos.x, pos.z) || unsaved.contains(&(pos.x, pos.z)));
     }
 
     // --- blocks ------------------------------------------------------------------------

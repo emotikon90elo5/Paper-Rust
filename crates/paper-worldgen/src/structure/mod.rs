@@ -40,8 +40,8 @@ use height::Columns;
 use piece::{PieceBase, PlaceCtx};
 use placement::{Placement, PlacementKind, Rings};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::atomic::AtomicI32;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// `GenerationStep.Decoration`, by name.
@@ -338,6 +338,8 @@ pub struct StructureStart {
     pub bbox: BoundingBox,
     /// `references` (maps and `/locate` that skip known structures count them).
     references: AtomicI32,
+    /// It changed (pieces settled, a chest was placed) since it was last saved or loaded.
+    changed: AtomicBool,
 }
 
 impl StructureStart {
@@ -351,7 +353,11 @@ impl StructureStart {
         let mut ctx = PlaceCtx { w, r, chunk_box, reference };
         for p in &self.pieces {
             if p.bbox().intersects(&chunk_box) {
+                let before = persist::piece_tag(p.as_ref());
                 p.post_process(&mut ctx);
+                if persist::piece_tag(p.as_ref()) != before {
+                    self.changed.store(true, Ordering::SeqCst);
+                }
             }
         }
         def.generator.after_place(self, &mut ctx);
@@ -457,6 +463,28 @@ impl StartCache {
     fn put(&self, key: (u16, i32, i32), start: Option<Arc<StructureStart>>) {
         let mut m = self.shard(key).lock().unwrap_or_else(|e| e.into_inner());
         m.insert(key, Arc::new(OnceLock::from(start)));
+    }
+
+    /// Drops the starts of chunks that are not `needed`, except in chunks where one changed
+    /// since it was saved. Returns those chunks.
+    fn forget(&self, needed: impl Fn(i32, i32) -> bool) -> HashSet<(i32, i32)> {
+        let mut unsaved = HashSet::new();
+        for shard in &self.shards {
+            for (&(_, x, z), cell) in shard.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                // One that is being computed counts too.
+                if !needed(x, z) && cell.get().is_none_or(|start| start.as_ref().is_some_and(|s| s.changed.load(Ordering::SeqCst))) {
+                    unsaved.insert((x, z));
+                }
+            }
+        }
+        for shard in &self.shards {
+            shard.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(_, x, z), _| needed(x, z) || unsaved.contains(&(x, z)));
+        }
+        unsaved
+    }
+
+    fn len(&self) -> usize {
+        self.shards.iter().map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).len()).sum()
     }
 }
 
@@ -743,7 +771,7 @@ impl Structures {
         }
         let bb = BoundingBox::encapsulating(pieces.iter().map(|p| p.bbox()))?;
         let bbox = if def.adaptation != TerrainAdjustment::None { bb.inflated(12) } else { bb };
-        Some(Arc::new(StructureStart { structure, id: def.id.clone(), chunk_x: x, chunk_z: z, pieces, bbox, references: AtomicI32::new(0) }))
+        Some(Arc::new(StructureStart { structure, id: def.id.clone(), chunk_x: x, chunk_z: z, pieces, bbox, references: AtomicI32::new(0), changed: AtomicBool::new(false) }))
     }
 
     /// Candidate start chunks of a set within `range` chunks of a chunk.
@@ -854,6 +882,15 @@ impl Structures {
             }
         }
         None
+    }
+
+    /// See [`WorldGenerator::forget_structures`].
+    pub(crate) fn forget_starts(&self, needed: impl Fn(i32, i32) -> bool) -> HashSet<(i32, i32)> {
+        self.starts.forget(needed)
+    }
+
+    pub(crate) fn cached_starts(&self) -> usize {
+        self.starts.len()
     }
 
     /// The id of a structure.
