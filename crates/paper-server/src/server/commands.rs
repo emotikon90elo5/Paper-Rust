@@ -1115,6 +1115,8 @@ fn cmd_save_all(server: &mut Server, source: &CommandSource, _: &[&str]) {
     let saved = server.save_worlds();
     if saved {
         server.feedback(source, Component::translatable("commands.save.success", vec![]));
+    } else if server.keeps_worlds_on_disk() {
+        server.fail(source, "Not everything could be saved; the server log says what. It is tried again");
     } else {
         server.fail(source, "This server keeps its worlds in memory only (it has no server directory)");
     }
@@ -1209,8 +1211,7 @@ impl Server {
         names
     }
 
-    /// Saves all worlds and waits until they are on disk. Returns whether persistence is
-    /// available.
+    /// Saves all worlds and waits until they are on disk (see `save_all`).
     pub fn save_worlds(&mut self) -> bool {
         self.save_all(true)
     }

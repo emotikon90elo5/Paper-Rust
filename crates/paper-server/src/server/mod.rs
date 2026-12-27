@@ -1050,7 +1050,8 @@ impl Server {
     }
 
     /// Saves players, changed chunks and `level.dat` of every world. With `flush`, waits until
-    /// everything is on disk. Returns `false` if this server keeps worlds in memory only.
+    /// everything is on disk. Returns `false` if this server keeps worlds in memory only, or if
+    /// something could not be written (the log says what; it is tried again).
     pub fn save_all(&mut self, flush: bool) -> bool {
         if self.io.is_none() {
             return false;
@@ -1067,34 +1068,42 @@ impl Server {
         for world in &mut self.worlds {
             save_world_files(world, game_type, hardcore, &self.tick_pool);
         }
+        let mut saved = true;
         if flush {
             if let Some(io) = &self.io {
-                io.flush();
+                saved = io.flush();
             }
             for storage in self.worlds.iter().filter_map(|w| w.storage.as_ref()) {
-                storage.sync();
+                saved &= storage.sync();
             }
         }
-        true
+        saved
+    }
+
+    /// Whether worlds are saved at all.
+    pub fn keeps_worlds_on_disk(&self) -> bool {
+        self.io.is_some()
     }
 
     /// Saves one world (`World#save`): its chunks, `level.dat`, game rules and plugin data,
-    /// and waits until they are on disk if `flush`. False if worlds are kept in memory only.
+    /// and waits until they are on disk if `flush`. False if worlds are kept in memory only or
+    /// something could not be written.
     pub fn save_world(&mut self, world: usize, flush: bool) -> bool {
         if self.io.is_none() || world >= self.worlds.len() {
             return false;
         }
         let (game_type, hardcore) = (self.default_game_mode.id(), self.config.properties.hardcore);
         save_world_files(&mut self.worlds[world], game_type, hardcore, &self.tick_pool);
+        let mut saved = true;
         if flush {
             if let Some(io) = &self.io {
-                io.flush();
+                saved = io.flush();
             }
             if let Some(storage) = &self.worlds[world].storage {
-                storage.sync();
+                saved &= storage.sync();
             }
         }
-        true
+        saved
     }
 
     /// Changes a game rule of a world and applies its side effects.
@@ -1161,8 +1170,19 @@ impl Server {
         for world in &self.worlds {
             log::info!("Saving chunks for level '{}'/{}", world.name, world.dimension);
         }
-        if self.save_all(true) {
+        let mut saved = self.save_all(true);
+        // What cannot be written now is lost: try a little longer.
+        for _ in 0..3 {
+            if saved || self.io.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            saved = self.save_all(true);
+        }
+        if saved {
             log::info!("All worlds are saved");
+        } else if self.io.is_some() {
+            log::error!("The worlds could not be saved completely; what failed is listed above");
         }
         // Release the world locks.
         for world in &mut self.worlds {

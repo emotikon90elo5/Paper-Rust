@@ -13,16 +13,19 @@
 //!
 //! What cannot be read is never written over: it stays in its region file as it is, and what
 //! takes its place in the game is kept apart, in `<world>/replacements/region` and
-//! `<world>/replacements/entities` (see [`WorldStorage::load_chunk`]).
+//! `<world>/replacements/entities` (see [`WorldStorage::load_chunk`]). A chunk with blocks or
+//! biomes this version does not know is loaded without them; the chunk as it was is copied to
+//! `<world>/originals/region` before it is first written over.
 //!
 //! Reads run on worker threads. Writes go through one I/O thread ([`ChunkIo`]); until a chunk
 //! is on disk it stays in its world's pending table, which reads consult first, so a chunk
-//! that is unloaded and requested again straight away never comes back stale.
+//! that is unloaded and requested again straight away never comes back stale. What cannot be
+//! written stays there too and is tried again.
 
 use super::chunk::{BiomeStorage, BlockStorage, Chunk, ChunkPos, ChunkSnapshot, GenStatus, LightSection, ProtoData, Section};
 use super::ticks::{ticks_from_nbt, ticks_to_nbt, ChunkTicks, SavedTicks, TickKind};
 use anyhow::{anyhow, bail, Context, Result};
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use flate2::read::{GzDecoder, ZlibDecoder};
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
@@ -34,12 +37,17 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const SECTOR: usize = 4096;
 /// Decompressed NBT larger than this is rejected as corrupt.
 const MAX_NBT: usize = 64 * 1024 * 1024;
 /// Region files kept open per world.
 const MAX_OPEN_REGIONS: usize = 64;
+/// Chunks written before their region files are synced and the headers updated, at most.
+const MAX_STAGED: usize = 256;
+/// How long the I/O thread waits before it tries failed writes again.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// The oldest `DataVersion` read (Minecraft 1.18, which gave chunks their present layout).
 const OLDEST_DATA_VERSION: i32 = 2860;
@@ -62,6 +70,12 @@ fn check_data_version(nbt: &Compound) -> Result<()> {
 // --- region files ------------------------------------------------------------------------
 
 /// One `.mca` file.
+///
+/// Whenever the process or the machine stops, the header on disk refers to complete chunks,
+/// the old or the new version of each: a chunk is written to free sectors ([`Self::stage`]),
+/// the file is synced, only then do the header entries change ([`Self::commit`]), and the
+/// sectors of the old version are used again only after another sync, when the changed header
+/// is sure to be on disk. An external `.mcc` file no longer needed is deleted as late.
 pub struct RegionFile {
     path: PathBuf,
     file: File,
@@ -72,6 +86,13 @@ pub struct RegionFile {
     /// Chunks whose header entry points nowhere valid: they cannot be read, and the entry
     /// stays as it is.
     invalid: HashSet<usize>,
+    /// Chunks written but not in the header yet: their new entries, and whether the data is
+    /// in an external file.
+    staged: Vec<(ChunkPos, u32, bool)>,
+    /// Header entries replaced since the last sync.
+    released: Vec<u32>,
+    /// Chunks that moved from an external file into the region since the last sync.
+    released_external: Vec<ChunkPos>,
 }
 
 fn region_index(pos: ChunkPos) -> usize {
@@ -91,6 +112,7 @@ impl RegionFile {
             // New (or cut short before its header was complete): start empty.
             file.set_len(0)?;
             file.write_all(&[0u8; 2 * SECTOR])?;
+            sync_parent(path);
         } else {
             let mut header = vec![0u8; 2 * SECTOR];
             file.seek(SeekFrom::Start(0))?;
@@ -116,7 +138,7 @@ impl RegionFile {
             // What there is of an invalid entry's sectors is left alone too.
             used.iter_mut().skip(start).take(count).for_each(|u| *u = true);
         }
-        Ok(Some(RegionFile { path: path.to_owned(), file, offsets, timestamps, used, invalid }))
+        Ok(Some(RegionFile { path: path.to_owned(), file, offsets, timestamps, used, invalid, staged: Vec::new(), released: Vec::new(), released_external: Vec::new() }))
     }
 
     fn external_path(&self, pos: ChunkPos) -> PathBuf {
@@ -130,6 +152,11 @@ impl RegionFile {
 
     /// The decompressed NBT of a chunk, or `None` if the region has no data for it.
     pub fn read(&mut self, pos: ChunkPos) -> Result<Option<Vec<u8>>> {
+        self.read_compressed(pos)?.map(|(kind, data)| decompress(kind, &data)).transpose()
+    }
+
+    /// A chunk's data as it is in the file, with its compression type.
+    fn read_compressed(&mut self, pos: ChunkPos) -> Result<Option<(u8, Vec<u8>)>> {
         let entry = self.offsets[region_index(pos)];
         if entry == 0 {
             return Ok(None);
@@ -156,41 +183,44 @@ impl RegionFile {
             self.file.read_exact(&mut data)?;
             data
         };
-        decompress(kind & 0x7F, &compressed).map(Some)
+        Ok(Some((kind & 0x7F, compressed)))
     }
 
     /// Writes (or replaces) a chunk's NBT, zlib-compressed.
     pub fn write(&mut self, pos: ChunkPos, nbt: &[u8]) -> Result<()> {
+        self.write_compressed(pos, ZLIB, &compress(nbt)?)
+    }
+
+    fn write_compressed(&mut self, pos: ChunkPos, kind: u8, compressed: &[u8]) -> Result<()> {
+        self.stage(pos, kind, compressed)?;
+        let synced = self.file.sync_data();
+        self.commit(synced)
+    }
+
+    /// Writes a chunk's compressed data to free sectors. The header, and so what reads see,
+    /// stays as it is until [`Self::commit`].
+    fn stage(&mut self, pos: ChunkPos, kind: u8, compressed: &[u8]) -> Result<()> {
         if self.invalid.contains(&region_index(pos)) {
             bail!("chunk {},{} has an invalid entry in {}, which is not written over", pos.x, pos.z, self.path.display());
         }
-        let mut encoder = ZlibEncoder::new(Vec::with_capacity(nbt.len() / 4), Compression::default());
-        encoder.write_all(nbt)?;
-        let compressed = encoder.finish()?;
-        let external = self.external_path(pos);
         let mut payload = Vec::with_capacity(compressed.len() + 5);
-        if compressed.len() + 5 > 255 * SECTOR {
+        let is_external = compressed.len() + 5 > 255 * SECTOR;
+        if is_external {
             // Too big for the region: the data goes to its own file, as vanilla does.
-            write_atomically(&external, &compressed)?;
+            let external = self.external_path(pos);
+            write_atomically(&external, compressed)?;
+            sync_parent(&external);
+            self.released_external.retain(|p| *p != pos);
             payload.extend_from_slice(&1u32.to_be_bytes());
-            payload.push(2 | 0x80);
+            payload.push(kind | 0x80);
         } else {
             payload.extend_from_slice(&(compressed.len() as u32 + 1).to_be_bytes());
-            payload.push(2);
-            payload.extend_from_slice(&compressed);
-            if external.exists() {
-                let _ = std::fs::remove_file(&external);
-            }
+            payload.push(kind);
+            payload.extend_from_slice(compressed);
         }
         let needed = payload.len().div_ceil(SECTOR);
-        let index = region_index(pos);
 
-        // Release the old sectors, then take the first run that fits.
-        let old = self.offsets[index];
-        if old != 0 {
-            let (start, count) = ((old >> 8) as usize, (old & 0xFF) as usize);
-            self.used[start..start + count].iter_mut().for_each(|u| *u = false);
-        }
+        // The first run of free sectors that fits.
         let mut start = 2;
         let mut run = 0;
         let mut found = None;
@@ -207,27 +237,109 @@ impl RegionFile {
             }
         }
         let start = found.unwrap_or(if run > 0 { start } else { self.used.len() });
-        if start + needed > self.used.len() {
-            self.used.resize(start + needed, false);
-        }
-        self.used[start..start + needed].iter_mut().for_each(|u| *u = true);
-
         payload.resize(needed * SECTOR, 0);
         self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
         self.file.write_all(&payload)?;
 
-        self.offsets[index] = ((start as u32) << 8) | needed as u32;
-        self.timestamps[index] = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
-        self.file.seek(SeekFrom::Start((index * 4) as u64))?;
-        self.file.write_all(&self.offsets[index].to_be_bytes())?;
-        self.file.seek(SeekFrom::Start((SECTOR + index * 4) as u64))?;
-        self.file.write_all(&self.timestamps[index].to_be_bytes())?;
+        if start + needed > self.used.len() {
+            self.used.resize(start + needed, false);
+        }
+        self.used[start..start + needed].iter_mut().for_each(|u| *u = true);
+        self.staged.push((pos, ((start as u32) << 8) | needed as u32, is_external));
         Ok(())
+    }
+
+    /// Puts the staged chunks into the header, given how syncing the file after staging them
+    /// went. After an error the chunks staged must be written again: some may not be in the
+    /// header, whose entries then still refer to their old versions.
+    fn commit(&mut self, synced: std::io::Result<()>) -> Result<()> {
+        let mut staged = std::mem::take(&mut self.staged).into_iter();
+        let mut result = synced.context("syncing the region file");
+        if result.is_ok() {
+            self.free_released();
+            for (pos, entry, is_external) in staged.by_ref() {
+                let index = region_index(pos);
+                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+                result = self.write_header(index, entry, time).context("writing the region header");
+                if result.is_err() {
+                    // Either version may be the one the header refers to now: both stay.
+                    break;
+                }
+                let old = std::mem::replace(&mut self.offsets[index], entry);
+                self.timestamps[index] = time;
+                if old != 0 {
+                    self.released.push(old);
+                }
+                self.released_external.retain(|p| *p != pos);
+                if !is_external {
+                    self.released_external.push(pos);
+                }
+            }
+        }
+        // Nothing refers to what was not reached.
+        for (_, entry, _) in staged {
+            self.free(entry);
+        }
+        result
+    }
+
+    fn write_header(&mut self, index: usize, entry: u32, time: u32) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start((index * 4) as u64))?;
+        self.file.write_all(&entry.to_be_bytes())?;
+        self.file.seek(SeekFrom::Start((SECTOR + index * 4) as u64))?;
+        self.file.write_all(&time.to_be_bytes())
+    }
+
+    /// Makes what the header stopped referring to before the last sync available again.
+    fn free_released(&mut self) {
+        for entry in std::mem::take(&mut self.released) {
+            self.free(entry);
+        }
+        for pos in std::mem::take(&mut self.released_external) {
+            let external = self.external_path(pos);
+            if external.exists() {
+                let _ = std::fs::remove_file(&external);
+            }
+        }
+    }
+
+    /// Frees an entry's sectors, but for those another entry has too (in a damaged file).
+    fn free(&mut self, entry: u32) {
+        let sectors = |entry: u32| (entry >> 8) as usize..(entry >> 8) as usize + (entry & 0xFF) as usize;
+        for sector in sectors(entry) {
+            self.used[sector] = self.offsets.iter().any(|e| sectors(*e).contains(&sector));
+        }
     }
 
     pub fn sync(&mut self) -> Result<()> {
         self.file.sync_data()?;
+        self.free_released();
         Ok(())
+    }
+}
+
+/// Finishes the chunks staged in a region file. Reads of other chunks wait only while the
+/// header is written, not for the disk to sync.
+fn commit_region(region: &Mutex<RegionFile>) -> Result<()> {
+    let file = region.lock().file.try_clone();
+    let synced = file.and_then(|f| f.sync_data());
+    region.lock().commit(synced)
+}
+
+/// The compression type of zlib, which this server writes.
+const ZLIB: u8 = 2;
+
+fn compress(nbt: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(Vec::with_capacity(nbt.len() / 4), Compression::default());
+    encoder.write_all(nbt)?;
+    Ok(encoder.finish()?)
+}
+
+/// Makes a file created or renamed in a directory sure to be there after a power failure,
+/// where the system can (elsewhere this does nothing).
+fn sync_parent(path: &Path) {
+    if let Some(Ok(dir)) = path.parent().map(File::open) {
+        let _ = dir.sync_all();
     }
 }
 
@@ -260,6 +372,14 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
+}
+
+/// [`write_atomically`], making the directory if needed.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    write_atomically(path, bytes)
 }
 
 pub fn read_gzip_nbt(path: &Path) -> Result<Option<Compound>> {
@@ -419,13 +539,21 @@ fn read_block_states(c: &Compound, unknown: &mut usize) -> Result<BlockStorage> 
     }
 }
 
-fn read_biomes(c: &Compound, default: u8) -> Result<BiomeStorage> {
+fn read_biomes(c: &Compound, default: u8, unknown: &mut usize) -> Result<BiomeStorage> {
     let names = biome_names();
     let palette: Vec<u8> = c
         .list("palette")
         .unwrap_or(&[])
         .iter()
-        .map(|t| t.as_str().and_then(|n| names.iter().position(|e| *e == n)).map_or(default, |i| i as u8))
+        .map(|t| {
+            t.as_str().and_then(|n| names.iter().position(|e| *e == n)).map_or_else(
+                || {
+                    *unknown += 1;
+                    default
+                },
+                |i| i as u8,
+            )
+        })
         .collect();
     match (palette.len(), c.long_array("data")) {
         (0, _) => Ok(BiomeStorage::Uniform(default)),
@@ -490,6 +618,7 @@ impl SaveChunk {
             proto: self.proto.clone(),
             saved_structures: self.structures.clone(),
             plugin_data: s.plugin_data.clone(),
+            incomplete: false,
         }
     }
 }
@@ -642,7 +771,7 @@ pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, ha
         if (0..count).contains(&section_index) {
             if let Some(states) = c.compound("block_states") {
                 let blocks = read_block_states(states, &mut unknown).with_context(|| format!("section {y} of chunk {},{}", pos.x, pos.z))?;
-                let biomes = c.compound("biomes").map(|b| read_biomes(b, plains)).transpose()?.unwrap_or(BiomeStorage::Uniform(plains));
+                let biomes = c.compound("biomes").map(|b| read_biomes(b, plains, &mut unknown)).transpose()?.unwrap_or(BiomeStorage::Uniform(plains));
                 let mut section = Section { blocks, biomes, non_air: 0, fluids: 0, ticking: 0 };
                 section.recount();
                 section.compact();
@@ -658,7 +787,8 @@ pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, ha
         }
     }
     if unknown > 0 {
-        log::warn!("Chunk {},{} has {} block states this version does not know; they were loaded as air", pos.x, pos.z, unknown);
+        log::warn!("Chunk {},{} has {} block states or biomes this version does not know; they were loaded as air and plains", pos.x, pos.z, unknown);
+        chunk.incomplete = true;
     }
     for tag in nbt.list("block_entities").unwrap_or(&[]) {
         let Some(c) = tag.as_compound() else { continue };
@@ -898,7 +1028,165 @@ enum IoJob {
     /// A player's statistics (`stats/<uuid>.json`).
     Stats(Arc<WorldStorage>, uuid::Uuid, Arc<Vec<u8>>),
     File { path: PathBuf, bytes: Vec<u8> },
-    Flush(std::sync::mpsc::Sender<()>),
+    /// Answers whether everything queued before it is written.
+    Flush(std::sync::mpsc::Sender<bool>),
+}
+
+impl IoJob {
+    /// Whether this is still the newest version of what it writes (its path aside).
+    fn is_current(&self) -> bool {
+        match self {
+            IoJob::Chunk(storage, chunk) => storage.pending.lock().get(&chunk.snapshot.pos).is_some_and(|p| Arc::ptr_eq(p, chunk)),
+            IoJob::Entities(storage, pos, data) => storage.pending_entities.lock().get(pos).is_some_and(|p| Arc::ptr_eq(p, data)),
+            IoJob::Player(storage, uuid, data) => storage.pending_players.lock().get(uuid).is_some_and(|p| Arc::ptr_eq(p, data)),
+            IoJob::Stats(storage, uuid, bytes) => storage.pending_stats.lock().get(uuid).is_some_and(|p| Arc::ptr_eq(p, bytes)),
+            IoJob::File { .. } | IoJob::Flush(_) => true,
+        }
+    }
+
+    /// It is on disk: reads need not find it in the pending tables any more.
+    fn finish(self) {
+        if !self.is_current() {
+            return;
+        }
+        match self {
+            IoJob::Chunk(storage, chunk) => drop(storage.pending.lock().remove(&chunk.snapshot.pos)),
+            IoJob::Entities(storage, pos, _) => drop(storage.pending_entities.lock().remove(&pos)),
+            IoJob::Player(storage, uuid, _) => drop(storage.pending_players.lock().remove(&uuid)),
+            IoJob::Stats(storage, uuid, _) => drop(storage.pending_stats.lock().remove(&uuid)),
+            IoJob::File { .. } | IoJob::Flush(_) => {}
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            IoJob::Chunk(storage, chunk) => format!("chunk {},{} of {}", chunk.snapshot.pos.x, chunk.snapshot.pos.z, storage.dir.display()),
+            IoJob::Entities(storage, pos, _) => format!("the entities of chunk {},{} of {}", pos.x, pos.z, storage.dir.display()),
+            IoJob::Player(_, uuid, _) => format!("the player data of {uuid}"),
+            IoJob::Stats(_, uuid, _) => format!("the statistics of {uuid}"),
+            IoJob::File { path, .. } => path.display().to_string(),
+            IoJob::Flush(_) => String::new(),
+        }
+    }
+}
+
+/// The state of the I/O thread.
+#[derive(Default)]
+struct IoWriter {
+    /// Chunks and entity lists written to region files whose headers do not have them yet.
+    staged: Vec<(IoJob, Arc<Mutex<RegionFile>>)>,
+    /// What could not be written, to try again: its data is nowhere else.
+    failed: Vec<IoJob>,
+    retry_at: Option<Instant>,
+    /// Failures were logged when they first happened.
+    retrying: bool,
+}
+
+impl IoWriter {
+    fn run(mut self, jobs: Receiver<IoJob>) {
+        loop {
+            let job = match jobs.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    // Nothing more to write together with what is staged.
+                    self.commit();
+                    match self.retry_at {
+                        Some(at) => jobs.recv_deadline(at),
+                        None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    }
+                }
+                job => job.map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match job {
+                Ok(IoJob::Flush(done)) => {
+                    self.commit();
+                    self.retry();
+                    let _ = done.send(self.failed.is_empty());
+                }
+                Ok(job) => self.write(job),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if self.retry_at.is_some_and(|at| Instant::now() >= at) {
+                self.retry();
+            }
+        }
+        self.commit();
+        self.retry();
+    }
+
+    fn write(&mut self, job: IoJob) {
+        if let IoJob::File { path, .. } = &job {
+            // This version replaces one that could not be written.
+            self.failed.retain(|f| !matches!(f, IoJob::File { path: p, .. } if p == path));
+        }
+        // A newer version follows.
+        if !job.is_current() {
+            return;
+        }
+        let result = match &job {
+            IoJob::Chunk(storage, chunk) => storage.stage_chunk(chunk).map(Some),
+            IoJob::Entities(storage, pos, data) => storage.stage_entities(*pos, data).map(Some),
+            IoJob::Player(storage, uuid, data) => gzip_nbt(data).and_then(|bytes| write_file(&storage.player_path(*uuid), &bytes)).map(|()| None),
+            IoJob::Stats(storage, uuid, bytes) => write_file(&storage.stats_path(*uuid), bytes).map(|()| None),
+            IoJob::File { path, bytes } => write_file(path, bytes).map(|()| None),
+            IoJob::Flush(_) => Ok(None),
+        };
+        match result {
+            Ok(Some(region)) => {
+                self.staged.push((job, region));
+                if self.staged.len() >= MAX_STAGED {
+                    self.commit();
+                }
+            }
+            Ok(None) => job.finish(),
+            Err(e) => self.fail(job, &format!("{e:#}")),
+        }
+    }
+
+    /// Puts what is staged into the region headers, with one sync for each file.
+    fn commit(&mut self) {
+        let mut regions: Vec<(Arc<Mutex<RegionFile>>, Option<String>)> = Vec::new();
+        for (job, region) in std::mem::take(&mut self.staged) {
+            let done = match regions.iter().position(|(r, _)| Arc::ptr_eq(r, &region)) {
+                Some(i) => i,
+                None => {
+                    let error = commit_region(&region).err().map(|e| format!("{e:#}"));
+                    regions.push((region, error));
+                    regions.len() - 1
+                }
+            };
+            match &regions[done].1 {
+                None => job.finish(),
+                Some(error) => self.fail(job, error),
+            }
+        }
+    }
+
+    fn fail(&mut self, job: IoJob, error: &str) {
+        if !self.retrying {
+            log::error!("Failed to save {}: {error}. It stays in memory and is tried again", job.describe());
+        }
+        self.retry_at.get_or_insert_with(|| Instant::now() + RETRY_AFTER);
+        self.failed.push(job);
+    }
+
+    fn retry(&mut self) {
+        self.retry_at = None;
+        let failed = std::mem::take(&mut self.failed);
+        if failed.is_empty() {
+            return;
+        }
+        self.retrying = true;
+        for job in failed {
+            self.write(job);
+        }
+        self.commit();
+        self.retrying = false;
+        match self.failed.first() {
+            Some(job) => log::error!("{} save(s) still fail, among them {}", self.failed.len(), job.describe()),
+            None => log::info!("What could not be saved before is saved now"),
+        }
+    }
 }
 
 /// The thread that writes chunks and other world files, in the order they were queued.
@@ -910,74 +1198,7 @@ pub struct ChunkIo {
 impl ChunkIo {
     pub fn start() -> ChunkIo {
         let (tx, rx): (Sender<IoJob>, Receiver<IoJob>) = crossbeam_channel::unbounded();
-        std::thread::Builder::new()
-            .name("Chunk I/O".into())
-            .spawn(move || {
-                for job in rx {
-                    match job {
-                        IoJob::Chunk(storage, chunk) => {
-                            let pos = chunk.snapshot.pos;
-                            if let Err(e) = storage.write_chunk(&chunk) {
-                                log::error!("Failed to save chunk {},{} of {}: {e:#}", pos.x, pos.z, storage.dir.display());
-                            }
-                            let mut pending = storage.pending.lock();
-                            if pending.get(&pos).is_some_and(|p| Arc::ptr_eq(p, &chunk)) {
-                                pending.remove(&pos);
-                            }
-                        }
-                        IoJob::Entities(storage, pos, data) => {
-                            if let Err(e) = storage.write_entities(pos, &data) {
-                                log::error!("Failed to save the entities of chunk {},{} of {}: {e:#}", pos.x, pos.z, storage.dir.display());
-                            }
-                            let mut pending = storage.pending_entities.lock();
-                            if pending.get(&pos).is_some_and(|p| Arc::ptr_eq(p, &data)) {
-                                pending.remove(&pos);
-                            }
-                        }
-                        IoJob::Player(storage, uuid, data) => {
-                            let result = gzip_nbt(&data).and_then(|bytes| {
-                                let path = storage.player_path(uuid);
-                                if let Some(parent) = path.parent() {
-                                    std::fs::create_dir_all(parent)?;
-                                }
-                                write_atomically(&path, &bytes)
-                            });
-                            if let Err(e) = result {
-                                log::error!("Failed to save the player data of {uuid}: {e:#}");
-                            }
-                            let mut pending = storage.pending_players.lock();
-                            if pending.get(&uuid).is_some_and(|p| Arc::ptr_eq(p, &data)) {
-                                pending.remove(&uuid);
-                            }
-                        }
-                        IoJob::Stats(storage, uuid, bytes) => {
-                            let path = storage.stats_path(uuid);
-                            if let Some(parent) = path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            if let Err(e) = write_atomically(&path, &bytes) {
-                                log::error!("Failed to save the statistics of {uuid}: {e:#}");
-                            }
-                            let mut pending = storage.pending_stats.lock();
-                            if pending.get(&uuid).is_some_and(|p| Arc::ptr_eq(p, &bytes)) {
-                                pending.remove(&uuid);
-                            }
-                        }
-                        IoJob::File { path, bytes } => {
-                            if let Some(parent) = path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            if let Err(e) = write_atomically(&path, &bytes) {
-                                log::error!("Failed to write {}: {e:#}", path.display());
-                            }
-                        }
-                        IoJob::Flush(done) => {
-                            let _ = done.send(());
-                        }
-                    }
-                }
-            })
-            .expect("starting the chunk I/O thread");
+        std::thread::Builder::new().name("Chunk I/O".into()).spawn(move || IoWriter::default().run(rx)).expect("starting the chunk I/O thread");
         ChunkIo { tx }
     }
 
@@ -986,12 +1207,11 @@ impl ChunkIo {
         let _ = self.tx.send(IoJob::File { path, bytes });
     }
 
-    /// Waits until everything queued so far is written.
-    pub fn flush(&self) {
+    /// Waits until everything queued so far is written. False if some of it could not be:
+    /// that stays queued and is tried again.
+    pub fn flush(&self) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
-        if self.tx.send(IoJob::Flush(tx)).is_ok() {
-            let _ = rx.recv();
-        }
+        self.tx.send(IoJob::Flush(tx)).is_ok() && rx.recv().unwrap_or(false)
     }
 }
 
@@ -1021,8 +1241,9 @@ impl RegionDir {
         let path = self.dir.join(format!("r.{}.{}.mca", key.0, key.1));
         let Some(file) = RegionFile::open(&path, create)? else { return Ok(None) };
         if regions.len() >= MAX_OPEN_REGIONS {
-            // Close an arbitrary region; any one in use stays alive through its Arc.
-            if let Some(k) = regions.keys().next().copied() {
+            // Close an arbitrary region that nobody uses: opened a second time while in use,
+            // it would not know of what is being written to it.
+            if let Some(k) = regions.iter().find(|(_, r)| Arc::strong_count(r) == 1).map(|(k, _)| *k) {
                 regions.remove(&k);
             }
         }
@@ -1034,7 +1255,10 @@ impl RegionDir {
     /// The NBT saved for a chunk, if there is any.
     fn read(&self, pos: ChunkPos) -> Result<Option<Compound>> {
         let Some(region) = self.region(pos, false)? else { return Ok(None) };
-        let Some(bytes) = region.lock().read(pos)? else { return Ok(None) };
+        // Other chunks of the region need not wait while this one is unpacked.
+        let compressed = region.lock().read_compressed(pos)?;
+        let Some((kind, data)) = compressed else { return Ok(None) };
+        let bytes = decompress(kind, &data)?;
         Ok(Some(paper_nbt::read_named(&mut bytes.as_slice(), MAX_NBT).context("parsing its NBT")?.1))
     }
 }
@@ -1054,6 +1278,8 @@ enum Instead {
 struct Unreadable {
     chunks: HashMap<ChunkPos, Instead>,
     entities: HashMap<ChunkPos, Instead>,
+    /// Chunks read only in part (see `Chunk::incomplete`), not written over yet.
+    incomplete: HashSet<ChunkPos>,
 }
 
 /// The files of one world: regions, `level.dat`, player data.
@@ -1071,6 +1297,8 @@ pub struct WorldStorage {
     /// What took the place of chunks and entity lists that could not be read.
     replaced_regions: RegionDir,
     replaced_entity_regions: RegionDir,
+    /// Chunks as they were before parts of them that could not be read were lost.
+    original_regions: RegionDir,
     unreadable: Mutex<Unreadable>,
     /// Entity chunks queued for writing.
     pending_entities: Mutex<HashMap<ChunkPos, Arc<Compound>>>,
@@ -1111,6 +1339,7 @@ impl WorldStorage {
             entity_regions: RegionDir::new(dimension_dir.join("entities")),
             replaced_regions: RegionDir::new(dimension_dir.join("replacements").join("region")),
             replaced_entity_regions: RegionDir::new(dimension_dir.join("replacements").join("entities")),
+            original_regions: RegionDir::new(dimension_dir.join("originals").join("region")),
             unreadable: Default::default(),
             dimension_dir,
             pending_entities: Mutex::new(HashMap::new()),
@@ -1148,7 +1377,12 @@ impl WorldStorage {
         let known = self.unreadable.lock().chunks.get(&pos).copied();
         if known.is_none() {
             match self.regions.read(pos).and_then(parse) {
-                Ok(chunk) => return Ok(chunk),
+                Ok(chunk) => {
+                    if chunk.as_ref().is_some_and(|c| c.incomplete) {
+                        self.unreadable.lock().incomplete.insert(pos);
+                    }
+                    return Ok(chunk);
+                }
                 Err(e) => log::error!(
                     "Chunk {},{} of {} could not be read and is left on disk as it is: {e:#}. New terrain takes its place, kept in {}",
                     pos.x,
@@ -1184,13 +1418,37 @@ impl WorldStorage {
         let _ = self.io.tx.send(IoJob::Chunk(self.clone(), chunk));
     }
 
-    fn write_chunk(&self, chunk: &SaveChunk) -> Result<()> {
+    /// Writes a chunk to its region file, which must be committed then.
+    fn stage_chunk(&self, chunk: &SaveChunk) -> Result<Arc<Mutex<RegionFile>>> {
         let mut nbt = Vec::with_capacity(64 * 1024);
         paper_nbt::write_named(&mut nbt, "", &chunk_to_nbt(chunk));
         let replaced = self.unreadable.lock().chunks.contains_key(&chunk.snapshot.pos);
         let region = if replaced { &self.replaced_regions } else { &self.regions }.region(chunk.snapshot.pos, true)?.expect("created");
-        let mut region = region.lock();
-        region.write(chunk.snapshot.pos, &nbt)
+        let compressed = compress(&nbt)?;
+        self.keep_original(chunk.snapshot.pos).context("copying the chunk as it was before")?;
+        region.lock().stage(chunk.snapshot.pos, ZLIB, &compressed)?;
+        Ok(region)
+    }
+
+    /// Copies a chunk that was read only in part before it is written over (the oldest copy
+    /// stays).
+    fn keep_original(&self, pos: ChunkPos) -> Result<()> {
+        if !self.unreadable.lock().incomplete.contains(&pos) {
+            return Ok(());
+        }
+        let original = match self.regions.region(pos, false)? {
+            Some(region) => region.lock().read_compressed(pos)?,
+            None => None,
+        };
+        if let Some((kind, data)) = original {
+            let copies = self.original_regions.region(pos, true)?.expect("created");
+            let mut copies = copies.lock();
+            if !copies.has(pos) {
+                copies.write_compressed(pos, kind, &data)?;
+            }
+        }
+        self.unreadable.lock().incomplete.remove(&pos);
+        Ok(())
     }
 
     /// Where the entity list of a chunk is kept if not in its own place: with a chunk that
@@ -1244,24 +1502,28 @@ impl WorldStorage {
         let _ = self.io.tx.send(IoJob::Entities(self.clone(), pos, root));
     }
 
-    fn write_entities(&self, pos: ChunkPos, root: &Compound) -> Result<()> {
+    fn stage_entities(&self, pos: ChunkPos, root: &Compound) -> Result<Arc<Mutex<RegionFile>>> {
         let mut nbt = Vec::with_capacity(4 * 1024);
         paper_nbt::write_named(&mut nbt, "", root);
         let replaced = self.entities_instead(pos).is_some();
         let region = if replaced { &self.replaced_entity_regions } else { &self.entity_regions }.region(pos, true)?.expect("created");
-        let mut region = region.lock();
-        region.write(pos, &nbt)
+        let compressed = compress(&nbt)?;
+        region.lock().stage(pos, ZLIB, &compressed)?;
+        Ok(region)
     }
 
-    /// Flushes region files to the disk (after [`ChunkIo::flush`]).
-    pub fn sync(&self) {
+    /// Flushes region files to the disk (after [`ChunkIo::flush`]). Returns whether it could.
+    pub fn sync(&self) -> bool {
+        let mut synced = true;
         for regions in [&self.entity_regions, &self.regions, &self.replaced_entity_regions, &self.replaced_regions] {
             for region in regions.open.lock().values() {
                 if let Err(e) = region.lock().sync() {
-                    log::warn!("Could not sync a region file in {}: {e}", regions.dir.display());
+                    log::error!("Could not sync a region file in {}: {e}", regions.dir.display());
+                    synced = false;
                 }
             }
         }
+        synced
     }
 
     pub fn read_level(&self) -> Result<Option<LevelData>> {
@@ -1620,5 +1882,182 @@ mod tests {
         }
         assert!(load(&nbt.clone().with("Status", Tag::String("minecraft:noise".into()))).unwrap().is_none(), "terrain not complete: generated again");
         assert!(load(&nbt.clone().with("Status", Tag::String("minecraft:later".into()))).is_err());
+    }
+
+    /// Data that does not compress, `n` bytes of it.
+    fn noise(n: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed | 1;
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crash_at_any_point_leaves_the_old_or_the_new_chunk() {
+        let dir = temp_dir("crash");
+        let path = dir.join("r.0.0.mca");
+        let (pos, other) = (ChunkPos::new(1, 0), ChunkPos::new(2, 0));
+        // What a server started after a crash finds, given what was on disk then.
+        let after_crash = |bytes: &[u8], pos: ChunkPos| {
+            let copy = dir.join("crashed.mca");
+            std::fs::write(&copy, bytes).unwrap();
+            RegionFile::open(&copy, false).unwrap().unwrap().read(pos).unwrap().unwrap()
+        };
+        let disk = || std::fs::read(&path).unwrap();
+        let versions: Vec<Vec<u8>> = (0..6).map(|i| noise(10_000, 100 + i)).collect();
+        let other_data = noise(9_000, 7);
+        let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+        region.write(pos, &versions[0]).unwrap();
+        region.write(other, &other_data).unwrap();
+        for pair in versions.windows(2) {
+            let header_before = disk()[..2 * SECTOR].to_vec();
+            region.stage(pos, ZLIB, &compress(&pair[1]).unwrap()).unwrap();
+            assert_eq!(after_crash(&disk(), pos), pair[0], "written, not committed");
+            // Cut short while the new version was being written.
+            let new = (region.staged[0].1 >> 8) as usize * SECTOR;
+            let mut torn = disk();
+            torn[new + 100..new + 3 * SECTOR].fill(0);
+            assert_eq!(after_crash(&torn, pos), pair[0], "the new version written in part");
+
+            let synced = region.file.sync_data();
+            region.commit(synced).unwrap();
+            assert_eq!(after_crash(&disk(), pos), pair[1], "committed");
+            // The power went before the new header was on disk, but not what was staged after.
+            region.stage(other, ZLIB, &compress(&other_data).unwrap()).unwrap();
+            let mut old_header = disk();
+            old_header[..2 * SECTOR].copy_from_slice(&header_before);
+            assert_eq!(after_crash(&old_header, pos), pair[0], "the old sectors are not used again too early");
+            let synced = region.file.sync_data();
+            region.commit(synced).unwrap();
+            assert_eq!(after_crash(&disk(), other), other_data);
+        }
+        assert!(disk().len() < 20 * SECTOR, "old sectors are used again: {} sectors", disk().len() / SECTOR);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_region_writes_leave_the_old_chunk() {
+        let dir = temp_dir("failed-region");
+        let path = dir.join("r.0.0.mca");
+        let pos = ChunkPos::new(1, 0);
+        let (old, new) = (noise(10_000, 1), noise(10_000, 2));
+        let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+        region.write(pos, &old).unwrap();
+        // The sync fails (a full disk, a broken one).
+        region.stage(pos, ZLIB, &compress(&new).unwrap()).unwrap();
+        assert!(region.commit(Err(std::io::ErrorKind::StorageFull.into())).is_err());
+        assert_eq!(region.read(pos).unwrap().unwrap(), old);
+        // Writing fails outright.
+        let writable = std::mem::replace(&mut region.file, File::open(&path).unwrap());
+        assert!(region.stage(pos, ZLIB, &compress(&new).unwrap()).is_err());
+        // Writing the header does.
+        region.file = writable.try_clone().unwrap();
+        region.stage(pos, ZLIB, &compress(&new).unwrap()).unwrap();
+        region.file = File::open(&path).unwrap();
+        assert!(region.commit(Ok(())).is_err());
+        assert_eq!(region.read(pos).unwrap().unwrap(), old);
+        region.file = writable;
+        // No two chunks share sectors after all that.
+        for x in 2..6 {
+            region.write(ChunkPos::new(x, 0), &noise(10_000, x as u64)).unwrap();
+        }
+        assert_eq!(region.read(pos).unwrap().unwrap(), old);
+        region.write(pos, &new).unwrap();
+        let mut region = RegionFile::open(&path, false).unwrap().unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap(), new);
+        for x in 2..6 {
+            assert_eq!(region.read(ChunkPos::new(x, 0)).unwrap().unwrap(), noise(10_000, x as u64));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_chunk_files_last_as_long_as_the_header_needs_them() {
+        let dir = temp_dir("external");
+        let (path, external) = (dir.join("r.0.0.mca"), dir.join("c.2.2.mcc"));
+        let pos = ChunkPos::new(2, 2);
+        let (huge, small) = (noise(1_200_000, 3), noise(5_000, 4));
+        let mut region = RegionFile::open(&path, true).unwrap().unwrap();
+        region.write(pos, &huge).unwrap();
+        region.stage(pos, ZLIB, &compress(&small).unwrap()).unwrap();
+        assert_eq!(RegionFile::open(&path, false).unwrap().unwrap().read(pos).unwrap().unwrap(), huge, "until the header changes");
+        region.commit(Ok(())).unwrap();
+        assert!(external.exists(), "the new header may not be on disk yet");
+        region.sync().unwrap();
+        assert!(!external.exists());
+        assert_eq!(region.read(pos).unwrap().unwrap(), small);
+        // Small and at once huge again: the file is in use.
+        region.stage(pos, ZLIB, &compress(&small).unwrap()).unwrap();
+        region.stage(pos, ZLIB, &compress(&huge).unwrap()).unwrap();
+        region.commit(Ok(())).unwrap();
+        region.sync().unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap(), huge);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_saves_are_kept_and_tried_again() {
+        let dir = temp_dir("retry");
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        let pos = ChunkPos::new(1, 1);
+        let player = uuid::Uuid::from_u128(5);
+        // Directories where files should be: nothing can be written.
+        let blocked = [dir.join("region/r.0.0.mca"), dir.join("entities/r.0.0.mca"), dir.join("playerdata/00000000-0000-0000-0000-000000000005.dat"), dir.join("level.dat")];
+        for path in &blocked {
+            std::fs::create_dir_all(path.join("in the way")).unwrap();
+        }
+        storage.save_chunk(marked_chunk(pos, "minecraft:gold_block"));
+        let cow = vec![Compound::new().with("id", Tag::String("minecraft:cow".into()))];
+        storage.save_entities(pos, cow.clone());
+        storage.save_player(player, Compound::new().with("Score", Tag::Int(3)));
+        io.write_file(dir.join("level.dat"), vec![1, 2, 3]);
+        assert!(!io.flush(), "it is told that saving failed");
+        assert!(!io.flush(), "still");
+        assert_eq!(mark_of(&storage, pos), Some("minecraft:gold_block"), "in memory");
+        for path in &blocked {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+        assert!(io.flush());
+        assert!(storage.pending.lock().is_empty() && storage.pending_entities.lock().is_empty() && storage.pending_players.lock().is_empty());
+        assert_eq!(std::fs::read(dir.join("level.dat")).unwrap(), [1, 2, 3]);
+        drop(storage);
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        assert_eq!(mark_of(&storage, pos), Some("minecraft:gold_block"));
+        assert_eq!(storage.load_entities(pos).unwrap(), cow);
+        assert_eq!(storage.read_player(player).unwrap().unwrap().i32("Score"), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_with_unknown_blocks_are_copied_before_they_change() {
+        let dir = temp_dir("unknown");
+        let pos = ChunkPos::new(1, 1);
+        let mut nbt = chunk_to_nbt(&marked_chunk(pos, "minecraft:gold_block"));
+        let Some(Tag::List(sections)) = nbt.get_mut("sections") else { panic!() };
+        let section = sections.iter_mut().filter_map(Tag::as_compound_mut).find(|s| s.i32("Y") == Some(1)).unwrap();
+        section.insert("block_states", Tag::Compound(Compound::new().with("palette", Tag::List(vec![Tag::Compound(Compound::new().with("Name", Tag::String("mod:machine".into())))]))));
+        let mut bytes = Vec::new();
+        paper_nbt::write_named(&mut bytes, "", &nbt);
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        RegionFile::open(&dir.join("region/r.0.0.mca"), true).unwrap().unwrap().write(pos, &bytes).unwrap();
+
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        assert_eq!(mark_of(&storage, pos), Some("minecraft:gold_block"));
+        let copy = dir.join("originals/region/r.0.0.mca");
+        assert!(!copy.exists(), "nothing is lost yet");
+        for block in ["minecraft:stone", "minecraft:dirt"] {
+            storage.save_chunk(marked_chunk(pos, block));
+            io.flush();
+            assert_eq!(mark_of(&storage, pos), Some(block));
+            assert!(RegionFile::open(&copy, false).unwrap().unwrap().read(pos).unwrap().unwrap() == bytes, "the chunk as it was");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

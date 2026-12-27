@@ -316,6 +316,8 @@ pub struct Chunk {
     /// Plugins' values for the chunk (`Chunk#getPersistentDataContainer`), saved with it under
     /// `ChunkBukkitValues` as in Paper.
     pub plugin_data: Option<paper_nbt::Compound>,
+    /// Read from disk without blocks or biomes this version does not know.
+    pub incomplete: bool,
 }
 
 /// The block entity type of a block, for blocks that have one: most are named like their
@@ -381,6 +383,7 @@ impl Chunk {
             status: GenStatus::Full,
             proto: None,
             saved_structures: None,
+            incomplete: false,
             plugin_data: None,
         }
     }
