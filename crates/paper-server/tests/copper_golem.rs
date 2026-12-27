@@ -259,3 +259,15 @@ fn copper_golems_are_waxed_scraped_and_set_into_statues() {
     assert_eq!(back, 1);
     server.stop();
 }
+
+#[test]
+fn a_broken_copper_chest_gives_back_what_it_held() {
+    let server = server();
+    let _alice = join(&server);
+    let at = BlockPos::new(4, -60, 4);
+    set(&server, at, "minecraft:copper_chest");
+    fill(&server, at, vec![(0, Slot::of(item("minecraft:diamond"), 7)), (26, Slot::of(item("minecraft:diamond"), 3))]);
+    set(&server, at, "minecraft:air");
+    assert_eq!(lying(&server, "minecraft:diamond"), 10);
+    server.stop();
+}

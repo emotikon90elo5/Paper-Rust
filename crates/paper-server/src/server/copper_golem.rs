@@ -247,7 +247,7 @@ impl Server {
         if axe && !creative {
             self.wear_hand(id, slot);
         } else if !creative {
-            let mut left = self.players[&id].inventory[slot].clone();
+            let Some(mut left) = self.players.get(&id).map(|p| p.inventory[slot].clone()) else { return true };
             if let Some(s) = left.0.as_mut() {
                 s.count -= 1;
             }
