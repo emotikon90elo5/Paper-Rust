@@ -648,14 +648,14 @@ What works:
 
 Not yet:
 
-* Sculk: the warden comes up without its emerging animation and fights as a plain melee
-  mob (no sniffing, anger at vibrations or sonic boom); `bounce` vibrations are taken to
-  have `hit_ground`'s frequency.
-* Gameplay: minecarts cannot be ridden, parrots do not ride on shoulders, cats do not sleep on
-  beds or bring gifts, and wild wolves do not hunt. Villagers do not breed, sleep, gather at bells, farm or call iron golems, there are no
+* Sculk: wardens sniff out players but not other mobs, their hits do not disable shields, and
+  plugins hear no target events for them; `bounce` vibrations are taken to have
+  `hit_ground`'s frequency.
+* Gameplay: minecarts can be neither ridden nor broken. Villagers do not breed, sleep, gather at bells, farm or call iron golems, there are no
   zombie villagers to cure, and explorer maps are not offered (this server has no maps yet,
-  so cartographers offer their other trades). Withers and copper golems cannot be built. Dispensers do not place shulker boxes, build withers, or launch
-  fireworks, wind charges or minecarts.
+  so cartographers offer their other trades). Withers have no boss bar and do not fly or shoot skulls, and copper golems only wander.
+  Shulker boxes and copper chests cannot be opened, and players cannot fill or empty bundles.
+  Wind charges come only from dispensers, and their bursts do not work doors, buttons or levers.
 * Statistics of what the server does not do yet (raids, note blocks, bells,
   cauldrons, cakes, flower pots, ...) stay at zero, and items count as
   used or broken only when placed, eaten or drunk, thrown, used as spawn eggs, buckets or
@@ -664,12 +664,14 @@ Not yet:
   classic `populate(World, Random, Chunk)` call only), amplified and large-biome
   worlds, registry and tag lifecycle events,
   dialogs, signed chat messages, entity AI goals, the data component API
-  for components without plain values, the remaining special item metas (bundles,
-  crossbows, armour trims, block states of items, map views, spawn eggs, ...), inventories of other block types and anvil and enchanting views, villager
+  for components without plain values, the remaining special item metas (map views,
+  the block entity data of items, entity snapshots of spawn eggs, ...), inventories of other block types and anvil and enchanting views, villager
   inventories, sleeping and zombifying villagers, and vanilla-format item serialization
-  (`ItemStack.serialize` uses Paper-RS's own form). Block data knows block properties only:
-  its questions about block behaviour (sound groups, `isSupported`, `rotate`/`mirror`,
-  ...) are not answered yet.
+  (`ItemStack.serialize` uses Paper-RS's own form). Block data answers its
+  properties, sound groups, `rotate` and `mirror`, and `isSupported` for blocks that need no
+  support and for torches, ladders, carpets, pressure plates, rails, repeaters, comparators,
+  redstone wire, doors, levers, buttons and tripwire hooks; its other questions about block
+  behaviour (collision shapes, map colours, ...) are not answered yet.
   Chunk snapshots answer the biomes' own temperatures, without vanilla's adjustment for
   height.
   Events not fired yet include mobs catching fire in fire blocks, `VehicleUpdateEvent`,

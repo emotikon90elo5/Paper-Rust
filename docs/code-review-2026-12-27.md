@@ -5,6 +5,18 @@ Siedmiu recenzentów (Claude Sonnet) przeczytało wybrane części kodu na commi
 Żadne nie zostało odtworzone w działającej grze. Ścieżki `server/`, `world/`, `net/` i `plugins/`
 są w `crates/paper-server/src/`, a `host/` w `plugin-host/host/src/main/java/io/papermc/paperrs/host/`.
 
+## Stan po naprawach (27 grudnia 2026)
+
+Wszystkie punkty są naprawione na lokalnym `main`, oprócz:
+
+* **B9, częściowo:** lej czyta każdą skrzynię raz na turę, ale leje nadal są szukane co tick
+  wśród wszystkich block entities.
+* **D12, pominięte:** wysyłanie samych różnic mogłoby na stałe rozjechać stan gracza między
+  serwerem a hostem pluginów.
+
+Bez własnego testu regresji: A7, limit prędkości pojazdów (C2) oraz część B6, B7, B8 i D3.
+Dodatkowo naprawiono: nadpisywanie nieczytelnego pliku gracza.
+
 ## A. Świat i zapis
 
 | Nr | Waga | Miejsce | Problem | Naprawa |
