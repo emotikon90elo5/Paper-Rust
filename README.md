@@ -232,6 +232,8 @@ What works:
   block it flies up from there. Rockets burst at the end of their flight (early on what
   they hit), and those with explosions hurt the living things they can see within five
   blocks.
+* **Swimming**: a player who sprints under water swims until they stop sprinting or leave the
+  water, lying flat (0.6 blocks high, eyes at 0.4), and others see it.
 * **Fishing**: a fishing rod casts a bobber that hooks what it hits or bobs in water, where
   after vanilla's waits (shorter in rain and with Lure, longer under a roof) a fish is
   lured, swims up with its wake and bites. Reeling in then catches from the
@@ -489,7 +491,7 @@ What works:
   do `HangingPlaceEvent`, `HangingBreakEvent` (`...ByEntityEvent` for hits and explosions),
   Paper's `EntityBreakEvent` after it, Paper's `PlayerItemFrameChangeEvent` for item frames,
   `PlayerFishEvent` in all its states (a plugin may change the catch and its experience),
-  `EntityToggleGlideEvent`, Paper's `PlayerElytraBoostEvent` (which may keep the rocket in
+  `EntityToggleGlideEvent`, `EntityToggleSwimEvent`, Paper's `PlayerElytraBoostEvent` (which may keep the rocket in
   hand), `FireworkExplodeEvent` (a cancelled one keeps flying, as on Paper), Paper's
   `EntityLoadCrossbowEvent` (crossbow shots are `EntityShootBowEvent`s) and Paper's
   `PlayerShieldDisableEvent` (a fully blocked hit fires no damage event, where Paper fires
@@ -624,6 +626,11 @@ What works:
     server in batches, so a `//set` of 27,000 blocks takes about a fifth of a second and one
     of half a million about half a second (see [the bridge](docs/plugin-bridge.md));
     regeneration, trees and features from WorldEdit are not supported;
+  * WorldGuard: regions made with its commands keep strangers from breaking, placing and
+    opening, members build in them, and its greeting, farewell, entry, PvP, fall damage, TNT,
+    creeper, lightning and item drop flags hold;
+  * the ban lists (`getBanList`, `Player#ban`, `banIP`), and profiles completed from what the
+    server knows (`PlayerProfile#completeFromCache`; Mojang is never asked);
   * Paper's start-up order: STARTUP plugins are enabled before the worlds load, then each
     world loads with `WorldInitEvent` and `WorldLoadEvent`, then the POSTWORLD plugins.
     Libraries bundled in plugins recognise the server as Paper (PaperLib), and reading or
@@ -717,9 +724,9 @@ The tests include protocol clients that join a real server over TCP. The Java pl
 (`crates/paper-server/tests/java_plugins.rs`) runs the real plugin host with the two test
 plugins when Java 25 and the built jars are available (run `mvn package` in `plugin-host/`
 first, and set `PAPER_RS_TEST_JAVA` if Java 25 is not found automatically); otherwise it
-skips itself. `crates/paper-server/tests/third_party_plugins.rs` runs EssentialsX and
-WorldEdit the same way when `PAPER_RS_TEST_PLUGINS` names a folder with their jars (they are
-not part of this repository).
+skips itself. `crates/paper-server/tests/third_party_plugins.rs` runs EssentialsX,
+WorldEdit and WorldGuard the same way when `PAPER_RS_TEST_PLUGINS` names a folder with their
+jars (they are not part of this repository).
 
 License
 -------

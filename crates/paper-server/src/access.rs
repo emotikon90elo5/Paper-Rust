@@ -57,6 +57,28 @@ pub struct BanEntry {
     pub reason: String,
 }
 
+/// What a plugin says of a ban; vanilla's defaults for the rest.
+#[derive(Clone, Debug, Default)]
+pub struct BanTerms {
+    pub created: Option<String>,
+    pub source: Option<String>,
+    pub expires: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl BanTerms {
+    /// When it was made, by whom, until when and why.
+    fn filled(self) -> [String; 4] {
+        // `BanListEntry`: a ban without a source is by "(Unknown)".
+        [
+            self.created.unwrap_or_else(now_string),
+            self.source.unwrap_or_else(|| "(Unknown)".into()),
+            self.expires.unwrap_or_else(default_expires),
+            self.reason.unwrap_or_else(default_reason),
+        ]
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct IpBanEntry {
     pub ip: String,
@@ -300,6 +322,49 @@ impl AccessLists {
         });
         self.save_banned_players();
         true
+    }
+
+    /// The bans of players in force.
+    pub fn player_bans(&self) -> impl Iterator<Item = &BanEntry> {
+        self.banned_players.iter().filter(|b| in_force(&b.expires))
+    }
+
+    /// The bans of addresses in force.
+    pub fn ip_bans(&self) -> impl Iterator<Item = &IpBanEntry> {
+        self.banned_ips.iter().filter(|b| in_force(&b.expires))
+    }
+
+    /// Bans a player in place of any ban they have (a plugin's `BanList.addBan`, `BanEntry.save`).
+    pub fn put_ban(&mut self, uuid: Uuid, name: &str, terms: BanTerms) -> BanEntry {
+        self.reread();
+        self.banned_players.retain(|b| b.uuid != uuid);
+        let [created, source, expires, reason] = terms.filled();
+        let entry = BanEntry { uuid, name: name.to_owned(), created, source, expires, reason };
+        self.banned_players.push(entry.clone());
+        self.save_banned_players();
+        entry
+    }
+
+    /// Bans an address in place of any ban it has.
+    pub fn put_ip_ban(&mut self, ip: &str, terms: BanTerms) -> IpBanEntry {
+        self.reread();
+        self.banned_ips.retain(|b| b.ip != ip);
+        let [created, source, expires, reason] = terms.filled();
+        let entry = IpBanEntry { ip: ip.to_owned(), created, source, expires, reason };
+        self.banned_ips.push(entry.clone());
+        self.save_banned_ips();
+        entry
+    }
+
+    pub fn pardon_uuid(&mut self, uuid: Uuid) -> bool {
+        self.reread();
+        let before = self.banned_players.len();
+        self.banned_players.retain(|b| b.uuid != uuid);
+        let changed = self.banned_players.len() != before;
+        if changed {
+            self.save_banned_players();
+        }
+        changed
     }
 
     pub fn pardon(&mut self, name: &str) -> bool {

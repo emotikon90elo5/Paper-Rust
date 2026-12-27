@@ -208,6 +208,7 @@ public final class HostEvents {
         GATED.put("WorldBorderBoundsChangeFinishEvent", io.papermc.paper.event.world.border.WorldBorderBoundsChangeFinishEvent.class);
         GATED.put("PlayerFishEvent", org.bukkit.event.player.PlayerFishEvent.class);
         GATED.put("EntityToggleGlideEvent", org.bukkit.event.entity.EntityToggleGlideEvent.class);
+        GATED.put("EntityToggleSwimEvent", org.bukkit.event.entity.EntityToggleSwimEvent.class);
         GATED.put("PlayerShieldDisableEvent", io.papermc.paper.event.player.PlayerShieldDisableEvent.class);
         GATED.put("EntityLoadCrossbowEvent", io.papermc.paper.event.entity.EntityLoadCrossbowEvent.class);
         GATED.put("PlayerElytraBoostEvent", com.destroystokyo.paper.event.player.PlayerElytraBoostEvent.class);
@@ -1235,6 +1236,11 @@ public final class HostEvents {
             }
             case "event.toggle_glide" -> {
                 final org.bukkit.event.entity.EntityToggleGlideEvent event = new org.bukkit.event.entity.EntityToggleGlideEvent(this.player(args), Values.bool(args, "gliding", false));
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
+            }
+            case "event.toggle_swim" -> {
+                final org.bukkit.event.entity.EntityToggleSwimEvent event = new org.bukkit.event.entity.EntityToggleSwimEvent(this.player(args), Values.bool(args, "swimming", false));
                 event.callEvent();
                 yield Values.of("cancelled", event.isCancelled());
             }

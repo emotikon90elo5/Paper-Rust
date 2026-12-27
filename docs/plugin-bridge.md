@@ -297,6 +297,7 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.load_crossbow` | `uuid`, `item` (the crossbow), `hand` | `cancelled`, `consume` (Paper's `EntityLoadCrossbowEvent`) |
 | `event.shield_disable` | `uuid`, `damager`, `cooldown` (ticks) | `cancelled`, `cooldown` (Paper's `PlayerShieldDisableEvent`) |
 | `event.toggle_glide` | `uuid`, `gliding` | `cancelled` (`EntityToggleGlideEvent`: a refused start leaves the client told it does not glide; a refused stop keeps gliding) |
+| `event.toggle_swim` | `uuid`, `swimming` | `cancelled` (`EntityToggleSwimEvent`: a player who sprints under water starts, one who stops or leaves the water ends; a refused change is asked again the next tick, as on Paper) |
 | `event.elytra_boost` | `uuid`, `entity` (the rocket, attached to the player), `item`, `hand` | `cancelled`, `consume` (Paper's `PlayerElytraBoostEvent`) |
 | `event.firework_explode` | `entity` (the rocket) | `cancelled` (`FireworkExplodeEvent`; a cancelled rocket flies on, and asks again each tick) |
 | `event.fish` | `uuid`, `hook` (the bobber), `state` (`FISHING`, `LURED`, `BITE`, `FAILED_ATTEMPT`, `CAUGHT_FISH`, `CAUGHT_ENTITY`, `IN_GROUND`, `REEL_IN`), `caught` (the item caught, already an entity plugins may change, or the hooked entity), `hand` (only for `FISHING`), `exp` | `cancelled`, `exp` (`PlayerFishEvent`) |
@@ -380,7 +381,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `player.kick` | `uuid`, `reason`, `cause` (`PlayerKickEvent.Cause`, `PLUGIN` if left out; the server fires `PlayerKickEvent` with it) |
 | `player.teleport` | `uuid`, `world`, `x`, `y`, `z`, `yaw`, `pitch` (answers the new state) |
 | `player.set_game_mode` | `uuid`, `mode` |
-| `player.set` | `uuid` and any of the player's settable state (`sneaking`, `sprinting`, `gliding`, experience, ...); answers the state |
+| `player.set` | `uuid` and any of the player's settable state (`sneaking`, `sprinting`, `gliding`, `swimming`, experience, ...); answers the state |
 | `player.respawn` | `uuid`: as if the player pressed the respawn button, if it is dead (`Player.Spigot.respawn()`); answers the state |
 | `player.respawn_location` | `uuid`, `respawn` and `respawn_forced` (the point as the player state gives it, `[world, x, y, z, yaw, pitch]`), `offline` (the asking object is not the player's current one): where the player would respawn now (`getRespawnLocation(true)`), as `[world, x, y, z, yaw, pitch]` or null. For a player who has left, or an object of an earlier session, from the point given |
 | `player.set_op` | `uuid`, `op` |
@@ -392,6 +393,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `player.update_commands` | `uuid` (the command tree follows once the server can ask the host for its commands, so after the plugin code that is running) |
 | `player.play_sound` | `uuid`, `sound`, `category`, `x`, `y`, `z`, `volume`, `pitch` |
 | `player.block_change` | `uuid`, `x`, `y`, `z`, `state` (a block only this player sees) |
+| `player.level_event` | `uuid`, `x`, `y`, `z`, `event`, `data` or `state` (`Player#playEffect`: `world.level_event` for this player alone) |
 | `player.resource_pack_push` / `player.resource_pack_pop` | `uuid`, `id` (the pack), `url`, `hash`, `forced`, `prompt` (JSON) / `uuid`, and `id` or nothing for all |
 | `player.open_book` | `uuid`, `item` (a written book) |
 | `player.statistic` / `player.set_statistic` | `uuid` (online or offline), `type` (stat type, `minecraft:custom` by default), `key` / and `value` |
@@ -463,6 +465,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `world.break_naturally` | `world`, `x`, `y`, `z`, `tool` (an item, or none), `effect`, `experience` (answers whether the block dropped anything) |
 | `world.block_drops` | `world`, `x`, `y`, `z`, `tool` (answers the items breaking the block would drop) |
 | `world.can_survive` | `world`, `x`, `y`, `z`, `state` (whether that block state may stand there, for `BlockData#isSupported`; null if the server does not have the block's rule as vanilla does) |
+| `world.block_power` | `world`, `x`, `y`, `z`: `direct` (the strongest strong power the block receives) and `neighbor` (whether any neighbour powers it) |
 | `world.tile_data` / `world.set_tile_data` | `world`, `x`, `y`, `z` (answers the block entity's `nbt` and `name`) / and `set` (tags as network NBT), `remove` (tag names), `name_changed`, `name` (JSON) |
 | `world.save` | `world`, `flush` |
 | `world.play_sound` | `world`, `x`, `y`, `z`, `sound`, `category`, `volume`, `pitch`, `seed` (players within 16 blocks, or 16 times a louder volume) |
@@ -482,6 +485,10 @@ same name, which stay reachable as `minecraft:<name>`.
 | `server.broadcast` | `message` |
 | `server.status` | (answers `tps`, `mspt`, `tick`, `online`) |
 | `server.whitelist` | (answers `enabled`, `players`, `ops`) |
+| `server.bans` | `ips` (answers the bans in force: `uuid` and `name`, or `ip`, with `created`, `source`, `expires`, `reason` as in vanilla's files) |
+| `server.ban_of` | `uuid` or `ip` (answers the ban in force, or null) |
+| `server.put_ban` | `uuid` and `name`, or `ip`; `created`, `source`, `expires`, `reason` if given (a ban in place of any there was; answers it) |
+| `server.pardon` | `uuid` or `ip` |
 | `server.shutdown` | |
 
 ## The host

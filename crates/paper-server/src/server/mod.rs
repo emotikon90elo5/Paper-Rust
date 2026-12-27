@@ -46,6 +46,7 @@ pub mod scoreboard;
 pub(crate) mod animals;
 pub mod endermen;
 pub mod riding;
+mod swimming;
 pub mod taming;
 pub mod throwing;
 pub mod crafter;

@@ -3138,6 +3138,35 @@ fn plugins_decide_in_events_as_on_paper() {
     alice.command("parity epoch");
     expect_line(&mut alice, "epoch: message=false change=true");
 
+    // --- what protection plugins ask --------------------------------------------------------------
+    alice.clear_backlog();
+    alice.command("parity guard");
+    expect_line(&mut alice, "guard: ");
+    let smoke: play::LevelEvent = alice.expect();
+    assert_eq!((smoke.event, smoke.data), (2000, 1), "smoke, upwards");
+    put(&server, &[(at.offset(3, 5, 0), "minecraft:sand")], true);
+    expect_line(&mut alice, "landed minecraft:sand drops=true");
+
+    // --- swimming: EntityToggleSwimEvent ----------------------------------------------------------
+    let dry = server.handle.run(move |s| s.players[&id].loc).unwrap();
+    let pool: Vec<BlockPos> = (0..3).map(|dy| BlockPos::new(dry.x.floor() as i32, dry.y.floor() as i32 + dy, dry.z.floor() as i32)).collect();
+    put(&server, &pool.iter().map(|p| (*p, "minecraft:water")).collect::<Vec<_>>(), false);
+    let sprint = |alice: &mut Client, action: i32| alice.send(&play::PlayerCommand { entity_id: VarInt(id), action: VarInt(action), jump_boost: VarInt(0) });
+    // Refused once, it is asked again the next tick, as on Paper.
+    alice.command("parity noswim");
+    expect_line(&mut alice, "noswim: ok");
+    sprint(&mut alice, play::player_command::START_SPRINTING);
+    expect_line(&mut alice, "swim true from false STANDING 1.8");
+    expect_line(&mut alice, "swim true from false STANDING 1.8");
+    pause(&mut alice, Duration::from_millis(200));
+    assert!(server.handle.run(move |s| s.players[&id].is_swimming() && s.players[&id].height() == 0.6).unwrap());
+    // Whoever sees the player sees it: the flag, and the pose.
+    let swims = |p: &play::SetEntityData| p.entity_id.0 == id && p.metadata.0.starts_with(&[0, 0, 0x18]);
+    assert!(bob.find(TIMEOUT, swims).is_some(), "Bob sees Alice sprint and swim");
+    sprint(&mut alice, play::player_command::STOP_SPRINTING);
+    expect_line(&mut alice, "swim false from true SWIMMING 0.6");
+    put(&server, &pool.iter().map(|p| (*p, "minecraft:air")).collect::<Vec<_>>(), false);
+
     // --- PlayerDeathEvent, and the scheduler of a dead player -----------------------------------
     alice.command("parity watch");
     expect_line(&mut alice, "watch: node=true subscribed=true runs=false retired=false");

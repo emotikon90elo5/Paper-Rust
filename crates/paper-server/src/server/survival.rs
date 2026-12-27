@@ -483,8 +483,7 @@ impl Server {
         let world = p.world;
         let pos = Vec3::new(p.loc.x, p.loc.y, p.loc.z);
         let eye = Vec3::new(p.loc.x, p.loc.y + p.eye_height(), p.loc.z);
-        let height = if p.sneaking { 1.5 } else { 1.8 };
-        let area = Aabb::of_entity(pos, 0.6, height);
+        let area = Aabb::of_entity(pos, 0.6, p.height());
         let invulnerable = p.game_mode == GameMode::Creative;
         let (sneaking, on_ground) = (p.sneaking, p.on_ground);
         let moved = p.moved_this_tick;
@@ -516,6 +515,7 @@ impl Server {
         if let Some(p) = self.players.get_mut(&id) {
             p.api.fluids = (in_water, in_lava, eye_in_water);
         }
+        self.update_swimming(id, in_water, eye_in_water && in_water);
 
         // Water puts fires out and breaks falls.
         if in_water {
@@ -1301,6 +1301,7 @@ impl Server {
             p.attributes.mark_all_dirty();
         }
         p.dead = false;
+        p.swimming = false;
         p.won_game = false;
         p.sleeping = None;
         // The client loads the world again (`restartClientLoadTimerAfterRespawn`).

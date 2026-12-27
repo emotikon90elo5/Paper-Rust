@@ -29,12 +29,26 @@ pub(super) fn can_survive(server: &mut Server, world: usize, (x, y, z): (i32, i3
     if !known(state) {
         return Ok(Value::Null);
     }
-    // The block looked at may be across a chunk border from the position.
+    load_around(server, world, x, z);
+    Ok(Level::new(&mut server.worlds[world]).can_survive(state, BlockPos::new(x, y, z)).into())
+}
+
+/// The redstone power a block receives: the strongest strong power (`direct`), and whether any
+/// neighbour powers it (`neighbor`).
+pub(super) fn power(server: &mut Server, world: usize, (x, y, z): (i32, i32, i32)) -> Value {
+    // A powered neighbour may get its power from its own neighbours.
+    load_around(server, world, x, z);
+    let level = Level::new(&mut server.worlds[world]);
+    let pos = BlockPos::new(x, y, z);
+    paper_bridge::bmap! { "direct" => level.get_direct_signal_to(pos) as i64, "neighbor" => level.has_neighbor_signal(pos) }
+}
+
+/// A block's neighbours may be across a chunk border from it: loads their chunks.
+fn load_around(server: &mut Server, world: usize, x: i32, z: i32) {
     for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
         let chunk = ChunkPos::of_block(x + dx, z + dz);
         if !server.worlds[world].chunks.contains_key(&chunk) {
             server.load_chunk_now(world, chunk);
         }
     }
-    Ok(Level::new(&mut server.worlds[world]).can_survive(state, BlockPos::new(x, y, z)).into())
 }

@@ -281,7 +281,7 @@ public final class CraftServer extends AbstractServer {
      * these change no block, entity or player state the host caches, so the cache stays good.
      */
     private static final Set<String> ONLY_TELLS_CLIENTS = Set.of("bossbar.update", "player.block_change", "player.block_damage", "player.camera", "player.clear_title",
-        "player.equipment_change", "player.game_event", "player.hurt_animation", "player.open_book", "player.play_sound", "player.resource_pack_pop", "player.resource_pack_push",
+        "player.equipment_change", "player.game_event", "player.hurt_animation", "player.level_event", "player.open_book", "player.play_sound", "player.resource_pack_pop", "player.resource_pack_push",
         "player.send_experience", "player.send_health", "player.send_message", "player.send_plugin_message", "player.send_tab_list", "player.send_title", "player.set_display_name",
         "player.set_list_name", "player.stop_sound", "player.swing", "player.transfer", "player.update_commands", "player.update_inventory");
 
@@ -586,6 +586,87 @@ public final class CraftServer extends AbstractServer {
         return this.offlineSet("players");
     }
 
+    // --- bans, data packs, configuration -------------------------------------------------------
+
+    private final io.papermc.paperrs.host.HostBanList.Profiles profileBans = new io.papermc.paperrs.host.HostBanList.Profiles(this);
+    private final io.papermc.paperrs.host.HostBanList.Ip ipBans = new io.papermc.paperrs.host.HostBanList.Ip(this);
+    private final io.papermc.paper.datapack.DatapackManager datapacks = new io.papermc.paperrs.host.HostDatapacks();
+
+    @Override
+    @SuppressWarnings({"unchecked", "deprecation"})
+    public <T extends org.bukkit.BanList<?>> T getBanList(final org.bukkit.BanList.Type type) {
+        com.google.common.base.Preconditions.checkArgument(type != null, "BanList.Type cannot be null");
+        return (T) switch (type) {
+            case IP -> this.ipBans;
+            case PROFILE, NAME -> this.profileBans;
+        };
+    }
+
+    @Override
+    public <B extends org.bukkit.BanList<E>, E> B getBanList(final io.papermc.paper.ban.BanListType<B> type) {
+        com.google.common.base.Preconditions.checkArgument(type != null, "BanList.BanType cannot be null");
+        return type.typeClass().cast(type == io.papermc.paper.ban.BanListType.IP ? this.ipBans : this.profileBans);
+    }
+
+    @Override
+    public Set<OfflinePlayer> getBannedPlayers() {
+        final Set<OfflinePlayer> out = new LinkedHashSet<>();
+        for (final Object ban : Values.list(this.call("server.bans", Values.of("ips", false)))) {
+            out.add(this.getOfflinePlayer(Values.uuid(Values.map(ban), "uuid")));
+        }
+        return out;
+    }
+
+    @Override
+    public void banIP(final String address) {
+        this.ipBans.addBan(address, null, (java.util.Date) null, null);
+    }
+
+    @Override
+    public void banIP(final java.net.InetAddress address) {
+        this.ipBans.addBan(address, null, (java.util.Date) null, null);
+    }
+
+    @Override
+    public void unbanIP(final String address) {
+        this.ipBans.pardon(address);
+    }
+
+    @Override
+    public void unbanIP(final java.net.InetAddress address) {
+        this.ipBans.pardon(address);
+    }
+
+    @Override
+    public Set<String> getIPBans() {
+        final Set<String> out = new LinkedHashSet<>();
+        for (final Object ban : Values.list(this.call("server.bans", Values.of("ips", true)))) {
+            out.add(Values.str(Values.map(ban), "ip"));
+        }
+        return out;
+    }
+
+    @Override
+    public io.papermc.paper.datapack.DatapackManager getDatapackManager() {
+        return this.datapacks;
+    }
+
+    /** No proxy settings here (see {@code spigot().getPaperConfig()}): players come as the server's own mode says. */
+    @Override
+    public io.papermc.paper.configuration.ServerConfiguration getServerConfig() {
+        return new io.papermc.paper.configuration.ServerConfiguration() {
+            @Override
+            public boolean isProxyOnlineMode() {
+                return CraftServer.this.getOnlineMode();
+            }
+
+            @Override
+            public boolean isProxyEnabled() {
+                return false;
+            }
+        };
+    }
+
     // --- inventories, items and scoreboards --------------------------------------------------
 
     @Override
@@ -652,16 +733,21 @@ public final class CraftServer extends AbstractServer {
 
     @Override
     public PlayerProfile createProfile(final UUID uuid) {
-        return new HostPlayerProfile(uuid, null);
+        return this.createProfile(uuid, null);
     }
 
     @Override
     public PlayerProfile createProfile(final @Nullable String name) {
-        return new HostPlayerProfile(null, name);
+        return this.createProfile(null, name);
     }
 
+    /** An online player's own profile, if it is one's id or name. */
     @Override
     public PlayerProfile createProfile(final @Nullable UUID uuid, final @Nullable String name) {
+        final Player online = uuid != null ? this.getPlayer(uuid) : name != null ? this.getPlayerExact(name) : null;
+        if (online != null) {
+            return online.getPlayerProfile();
+        }
         return new HostPlayerProfile(uuid, name);
     }
 
@@ -1182,22 +1268,24 @@ public final class CraftServer extends AbstractServer {
 
     @Override
     public org.bukkit.profile.PlayerProfile createPlayerProfile(final @Nullable UUID uniqueId, final @Nullable String name) {
-        return this.createProfile(uniqueId, name);
+        return new HostPlayerProfile(uniqueId, name);
     }
 
     @Override
     public org.bukkit.profile.PlayerProfile createPlayerProfile(final UUID uniqueId) {
-        return this.createProfile(uniqueId);
+        return new HostPlayerProfile(uniqueId, null);
     }
 
     @Override
     public org.bukkit.profile.PlayerProfile createPlayerProfile(final String name) {
-        return this.createProfile(name);
+        return new HostPlayerProfile(null, name);
     }
 
     @Override
     public PlayerProfile createProfileExact(final @Nullable UUID uuid, final @Nullable String name) {
-        return this.createProfile(uuid, name);
+        final HostPlayerProfile exact = new HostPlayerProfile(uuid, name);
+        exact.setProperties(this.createProfile(uuid, name).getProperties());
+        return exact;
     }
 
     @Override

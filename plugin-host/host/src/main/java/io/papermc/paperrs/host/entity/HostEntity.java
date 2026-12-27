@@ -1305,10 +1305,37 @@ public final class HostEntity implements HostProxies.Backed {
         }
     }
 
+    /** Who lit it with flint and steel: nobody here, the server has creepers light only themselves. */
+    public @Nullable Entity getIgniter() {
+        return null;
+    }
+
+    // mounts with a saddle (Steerable)
+
+    public boolean hasSaddle() {
+        return !this.equipment(7).isEmpty();
+    }
+
     // lightning (LightningStrike)
 
     public boolean isEffect() {
         return Values.bool(this.state(), "effect", false);
+    }
+
+    /** Who called it down with a trident: nobody here, tridents have no Channeling yet. */
+    public org.bukkit.entity.@Nullable Player getCausingPlayer() {
+        return null;
+    }
+
+    public @Nullable Entity getCausingEntity() {
+        return null;
+    }
+
+    // sulfur cubes (SulfurCube)
+
+    /** Cubes explode by the TNT they swallowed; here they swallow nothing. */
+    public boolean canExplode() {
+        return false;
     }
 
     // explosives (Explosive): what primed TNT is
@@ -1463,6 +1490,15 @@ public final class HostEntity implements HostProxies.Backed {
     }
 
     // --- falling blocks -------------------------------------------------------------------------
+
+    public org.bukkit.block.data.BlockData getBlockData() {
+        return io.papermc.paperrs.host.world.HostBlockData.ofState(Values.str(this.state(), "block", "minecraft:air"));
+    }
+
+    /** Falling blocks that find no place always drop here. */
+    public boolean getDropItem() {
+        return true;
+    }
 
     public Material getMaterial() {
         final String block = Values.str(this.state(), "block", "minecraft:air");

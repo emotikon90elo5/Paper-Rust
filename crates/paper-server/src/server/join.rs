@@ -96,6 +96,7 @@ impl Server {
             fishing: None,
             gliding: false,
             glide_ticks: 0,
+            swimming: false,
             op_level,
             display_name: None,
             list_name: None,

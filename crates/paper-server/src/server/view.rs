@@ -48,6 +48,9 @@ fn player_metadata(player: &Player) -> Vec<u8> {
     if player.sprinting {
         bits |= flags::SPRINTING;
     }
+    if player.swimming {
+        bits |= flags::SWIMMING;
+    }
     if player.gliding {
         bits |= flags::FALL_FLYING;
     }
@@ -55,6 +58,8 @@ fn player_metadata(player: &Player) -> Vec<u8> {
         pose::DYING
     } else if player.sleeping.is_some() {
         pose::SLEEPING
+    } else if player.is_swimming() {
+        pose::SWIMMING
     } else if player.gliding {
         pose::FALL_FLYING
     } else if player.sneaking {

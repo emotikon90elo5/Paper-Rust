@@ -121,6 +121,22 @@ public final class HostOfflinePlayer extends AbstractOfflinePlayer {
     }
 
     @Override
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(final @Nullable String reason, final java.util.@Nullable Date expires, final @Nullable String source) {
+        final org.bukkit.ban.ProfileBanList bans = this.server.getBanList(org.bukkit.BanList.Type.PROFILE);
+        return bans.addBan((org.bukkit.profile.PlayerProfile) this.getPlayerProfile(), reason, expires, source);
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(final @Nullable String reason, final java.time.@Nullable Instant expires, final @Nullable String source) {
+        return this.ban(reason, expires == null ? null : java.util.Date.from(expires), source);
+    }
+
+    @Override
+    public <E extends org.bukkit.BanEntry<? super com.destroystokyo.paper.profile.PlayerProfile>> E ban(final @Nullable String reason, final java.time.@Nullable Duration duration, final @Nullable String source) {
+        return this.ban(reason, duration == null ? null : java.time.Instant.now().plus(duration), source);
+    }
+
+    @Override
     public boolean isBanned() {
         return Values.bool(this.info(), "banned", false);
     }
