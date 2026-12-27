@@ -708,3 +708,40 @@ fn a_server_whose_plugin_hangs_can_be_stopped_and_saves_the_world() {
     again.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Rust plugin next to Java ones: it hears chat after they decided.
+#[derive(Default)]
+struct PolitePlugin;
+
+impl paper_plugin::Plugin for PolitePlugin {
+    fn info(&self) -> paper_plugin::Info {
+        paper_plugin::Info::new("Polite", "0.1").listen("AsyncChatEvent")
+    }
+
+    fn event(&mut self, _server: &mut paper_plugin::Server, event: &mut paper_plugin::Event) {
+        assert!(event.result().list("deliveries").is_some(), "the Java plugins' decision");
+        match event.get("message").as_str() {
+            Some("rude") => event.set("message", "polite"),
+            Some("secret") => event.cancel(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn rust_plugins_have_the_last_word_on_chat() {
+    let mut config = paper_server::config::Config::for_tests(std::path::Path::new(""));
+    config.paper.plugins.enabled = true;
+    let server = paper_server::start_with_native_plugins(config, fake_launcher(Arc::new(Seen::default())), vec![paper_plugin::entry::<PolitePlugin>()]).unwrap();
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    for message in ["hello", "secret", "rude"] {
+        alice.chat(message);
+    }
+    let mut next = || alice.expect::<play::SystemChat>().content.to_plain();
+    assert_eq!(next(), "[fake] Alice: hello", "as the Java plugin rendered it");
+    assert_eq!(next(), "<Alice> polite");
+    server.stop();
+}

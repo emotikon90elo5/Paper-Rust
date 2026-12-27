@@ -2889,3 +2889,290 @@ fn a_plugin_thread_firing_an_event_while_the_server_waits_does_not_freeze_it() {
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What plugins decide in events, and other behaviour they know from Paper (the test plugin's
+/// `ParityTests`).
+#[test]
+fn plugins_decide_in_events_as_on_paper() {
+    use paper_protocol::types::Slot;
+    use paper_server::world::entity::{EntityKind, Vec3};
+
+    let Some(setup) = setup() else { return };
+    let dir = std::env::temp_dir().join(format!("paper-rs-java-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plugins_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    for jar in &setup.plugins {
+        std::fs::copy(jar, plugins_dir.join(jar.file_name().unwrap())).unwrap();
+    }
+    let server = start_server_with_host(
+        |c| {
+            c.root = dir.clone();
+            c.properties.gamemode = paper_server::config::GameMode::Survival;
+            c.paper.plugins.java = setup.java.clone();
+            c.paper.plugins.host_dir = setup.host_dir.display().to_string();
+            c.paper.plugins.plugins_dir = plugins_dir.display().to_string();
+            c.paper.plugins.jvm_args = vec!["-Xmx512M".into()];
+            c.paper.plugins.startup_timeout_seconds = 120;
+        },
+        paper_server::plugins::java_launcher(),
+    );
+    let item = |name: &str| paper_data::items::id(name).unwrap() as i32;
+    let mut alice = Client::join(server.port(), "Alice");
+    let mut bob = Client::join(server.port(), "Bob");
+    alice.expect::<play::PlayerPosition>();
+    bob.expect::<play::PlayerPosition>();
+    bob.drain(QUIET);
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    let id = alice.entity_id;
+    let feet = server.handle.run(move |s| s.players[&id].loc).unwrap();
+    let at = BlockPos::new(feet.x.floor() as i32 + 1, feet.y.floor() as i32 + 1, feet.z.floor() as i32);
+    alice.command("parity listen");
+    expect_line(&mut alice, "listen: ok");
+
+    // --- Player.updateCommands: the plugins' commands are in the tree ---------------------------
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    alice.command("parity commands");
+    let tree: play::Commands = alice.expect();
+    assert!(literals(&tree).contains(&"parity".to_owned()), "{:?}", literals(&tree));
+
+    // --- BlockBreakEvent and BlockDropItemEvent -------------------------------------------------
+    let pickaxe = item("minecraft:diamond_pickaxe");
+    // The items and experience on the ground, taken away.
+    let on_the_ground = || {
+        server
+            .handle
+            .run(|s| {
+                let (mut items, mut exp, mut ids) = (Vec::new(), 0, Vec::new());
+                for e in s.worlds[0].entities.values().filter(|e| !e.removed) {
+                    match &e.kind {
+                        EntityKind::Item { stack, .. } => {
+                            let stack = stack.0.as_ref().unwrap();
+                            items.push((paper_data::items::get(stack.item as u32).unwrap().name, stack.count));
+                        }
+                        EntityKind::ExperienceOrb { value } => exp += value,
+                        _ => continue,
+                    }
+                    ids.push(e.id);
+                }
+                for id in ids {
+                    s.worlds[0].remove_entity(id);
+                }
+                items.sort_unstable();
+                (items, exp)
+            })
+            .unwrap()
+    };
+    let break_block = |state: &'static str, contents: Vec<Slot>| {
+        put(&server, &[(at, state)], true);
+        server
+            .handle
+            .run(move |s| {
+                s.set_inventory_slot(id, 36 + s.players[&id].held_slot as usize, Slot::of(pickaxe, 1));
+                if !contents.is_empty() {
+                    s.set_container_items(0, at, &contents);
+                    let chunk = paper_server::world::chunk::ChunkPos::of_block(at.x, at.z);
+                    let key = (at.y, (at.z & 15) as u8, (at.x & 15) as u8);
+                    s.worlds[0].chunks.get_mut(&chunk).unwrap().block_entities.get_mut(&key).unwrap().insert("CustomName", paper_nbt::Tag::String("Loot".into()));
+                }
+                assert!(s.break_block(id, at));
+            })
+            .unwrap();
+        on_the_ground()
+    };
+    on_the_ground();
+    assert_eq!(break_block("minecraft:cobblestone", Vec::new()), (vec![("minecraft:cobblestone", 1)], 0));
+    expect_line(&mut alice, "break COBBLESTONE exp=0 drops=true");
+    expect_line(&mut alice, "drops of COBBLESTONE, now AIR: COBBLESTONEx1");
+    // setDropItems(false): nothing, what a container held neither, and no BlockDropItemEvent.
+    assert_eq!(break_block("minecraft:stone", Vec::new()), (vec![], 0));
+    let mut contents = vec![Slot::EMPTY; 27];
+    contents[3] = Slot::of(item("minecraft:dirt"), 5);
+    contents[4] = Slot::of(item("minecraft:diamond"), 2);
+    assert_eq!(break_block("minecraft:barrel", contents.clone()), (vec![], 0));
+    // Cancelled, and items taken out and changed.
+    assert_eq!(break_block("minecraft:gold_block", Vec::new()), (vec![], 0));
+    expect_line(&mut alice, "break BARREL exp=0 drops=true");
+    expect_line(&mut alice, "break GOLD_BLOCK exp=0 drops=true");
+    assert_eq!(break_block("minecraft:chest", contents), (vec![("minecraft:chest", 1), ("minecraft:emerald", 7)], 0));
+    expect_line(&mut alice, "drops of CHEST named Loot, now AIR: CHESTx1 DIAMONDx2 DIRTx5");
+    // The experience: the real amount first, then what the plugin set.
+    assert_eq!(break_block("minecraft:spawner", Vec::new()).1, 1000);
+    let line = line_starting(&mut alice, "break SPAWNER exp=");
+    let exp: i32 = line.trim_start_matches("break SPAWNER exp=").split(' ').next().unwrap().parse().unwrap();
+    assert!((15..=43).contains(&exp), "{line}");
+
+    // --- the yield of explosions ----------------------------------------------------------------
+    let blast = |decay: bool| {
+        server
+            .handle
+            .run(move |s| {
+                s.set_game_rule(0, "block_explosion_drop_decay", paper_data::game_rules::Value::Bool(decay));
+                s.load_chunk_now(0, paper_server::world::chunk::ChunkPos::of_block(200, 200));
+                let dirt = paper_data::blocks::default_state("minecraft:dirt").unwrap();
+                for (dx, dz) in (0..4).flat_map(|dx| (0..4).map(move |dz| (dx, dz))) {
+                    s.worlds[0].set_block(200 + dx, 50, 200 + dz, dirt);
+                }
+                s.explode(0, Vec3::new(202.0, 51.5, 202.0), 4.0, true, None);
+                assert!(paper_data::blocks::is_air(s.worlds[0].block_at(201, 50, 201).unwrap()), "blown up");
+            })
+            .unwrap();
+    };
+    // With decay, one block in `radius` drops; the plugin has none do so.
+    blast(true);
+    assert_eq!(on_the_ground().0, vec![], "the plugin set the yield to 0");
+    expect_line(&mut alice, "yield 0.25");
+    blast(false);
+    assert!(!on_the_ground().0.is_empty(), "everything drops");
+    expect_line(&mut alice, "yield 1.0");
+
+    // --- entity data across an unload of the chunk ----------------------------------------------
+    alice.command("parity tag");
+    expect_line(&mut alice, "tag: ok");
+    let stands = || server.handle.run(|s| s.worlds[0].entities.values().filter(|e| e.info.name == "minecraft:armor_stand").count()).unwrap();
+    for expected in ["tagged: 1 null same=false", "tagged: 1 2 same=false"] {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while stands() > 0 {
+            assert!(std::time::Instant::now() < deadline, "the chunk is unloaded");
+            server.handle.run(|s| s.unload_unused_chunks()).unwrap();
+            alice.drain(Duration::from_millis(50));
+        }
+        alice.command("parity tagged");
+        assert_eq!(line_starting(&mut alice, "tagged: "), expected);
+    }
+
+    // --- caches survive messages ----------------------------------------------------------------
+    alice.command("parity epoch");
+    expect_line(&mut alice, "epoch: message=false change=true");
+
+    // --- PlayerDeathEvent, and the scheduler of a dead player -----------------------------------
+    alice.command("parity watch");
+    expect_line(&mut alice, "watch: node=true subscribed=true runs=false retired=false");
+    server
+        .handle
+        .run(move |s| {
+            for slot in 0..46 {
+                s.set_inventory_slot(id, slot, Slot::EMPTY);
+            }
+            s.set_inventory_slot(id, 20, Slot::of(paper_data::items::id("minecraft:diamond_sword").unwrap() as i32, 1));
+            s.set_inventory_slot(id, 21, Slot::of(paper_data::items::id("minecraft:dirt").unwrap() as i32, 1));
+            s.hurt_player(id, paper_server::server::survival::Damage::new("minecraft:generic_kill"), 1000.0);
+        })
+        .unwrap();
+    alice.expect::<play::PlayerCombatKill>();
+    pause(&mut alice, Duration::from_millis(300));
+    bob.command("parity watched");
+    assert!(line_starting(&mut bob, "watched: ").ends_with("runs=true retired=false"), "a dead player's tasks go on");
+    alice.send(&play::ClientCommand { action: VarInt(0) });
+    alice.expect::<play::Respawn>();
+    let (inventory, level, progress, total) = server
+        .handle
+        .run(move |s| {
+            let p = &s.players[&id];
+            (p.inventory.iter().enumerate().filter_map(|(i, s)| s.0.as_ref().map(|s| (i, s.item, s.count))).collect::<Vec<_>>(), p.xp_level, p.xp_progress, p.xp_total)
+        })
+        .unwrap();
+    assert_eq!(inventory, vec![(20, item("minecraft:diamond_sword"), 1), (36, item("minecraft:emerald"), 3)], "the sword stays where it was");
+    // Five points of the 21 from level 7 to 8.
+    assert_eq!((level, total), (7, 105));
+    assert!((progress - 5.0 / 21.0).abs() < 0.001, "{progress}");
+    pause(&mut alice, Duration::from_millis(300));
+    bob.command("parity watched");
+    assert!(line_starting(&mut bob, "watched: ").ends_with("runs=true retired=false"), "and after the respawn");
+
+    // --- PlayerMoveEvent#setTo in another world -------------------------------------------------
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    alice.command("parity nether");
+    expect_line(&mut alice, "nether: ok");
+    let from = server.handle.run(move |s| s.players[&id].loc).unwrap();
+    alice.send(&play::MovePlayerPos { x: from.x + 0.3, y: from.y, z: from.z, flags: 1 });
+    expect_line(&mut alice, "teleport PLUGIN to world_nether");
+    let (world, loc) = server.handle.run(move |s| (s.worlds[s.players[&id].world].name.clone(), s.players[&id].loc)).unwrap();
+    assert_eq!((world.as_str(), loc.x, loc.z), ("world_nether", 20.5, 20.5));
+
+    // --- a player who left ----------------------------------------------------------------------
+    drop(alice);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while server.handle.run(|s| s.players.len()).unwrap() > 1 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    pause(&mut bob, Duration::from_millis(300));
+    bob.command("parity watched");
+    line_starting(&mut bob, "watched: ");
+    pause(&mut bob, Duration::from_millis(300));
+    bob.command("parity watched");
+    expect_line(&mut bob, "watched: node=false subscribed=false runs=false retired=true");
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The real server binary with a plugin that hangs its main thread: one SIGTERM waits for the
+/// plugin, a second one kills the plugin host and the server saves the worlds and stops.
+#[cfg(unix)]
+#[test]
+fn a_second_sigterm_stops_a_server_whose_plugin_hangs() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let Some(setup) = setup() else { return };
+    let dir = std::env::temp_dir().join(format!("paper-rs-java-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("plugins")).unwrap();
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    for jar in &setup.plugins {
+        std::fs::copy(jar, dir.join("plugins").join(jar.file_name().unwrap())).unwrap();
+    }
+    let config = format!("[plugins]\njava = {:?}\nhost-dir = {:?}\njvm-args = [\"-Xmx512M\"]\n[world]\ndownload-vanilla-jar = false\n", setup.java, setup.host_dir.display().to_string());
+    std::fs::write(dir.join("config/paper-rs.toml"), config).unwrap();
+    std::fs::write(dir.join("server.properties"), "online-mode=false\nserver-ip=127.0.0.1\nlevel-type=minecraft\\:flat\n").unwrap();
+    std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+    // (A free port: the server takes 0 from the options too.)
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+    let server = Command::new(env!("CARGO_BIN_EXE_paper")).args(["--root", dir.to_str().unwrap(), "--port", "0"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut running = Running(server);
+    let server = &mut running.0;
+    let (tx, lines) = std::sync::mpsc::channel();
+    let out = server.stdout.take().unwrap();
+    std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|line| drop(tx.send(line))));
+    let wait_for = |what: &str| {
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            let found = line.contains(what);
+            seen.push(line);
+            if found {
+                return;
+            }
+        }
+        panic!("no {what:?} in the log: {seen:#?}");
+    };
+    let terminate = |pid: u32| assert!(Command::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
+    wait_for("Done (");
+    server.stdin.as_mut().unwrap().write_all(b"parity hang\n").unwrap();
+    wait_for("hanging");
+    terminate(server.id());
+    wait_for("Asked to stop");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(server.try_wait().unwrap().is_none(), "the server waits for the plugin");
+    terminate(server.id());
+    wait_for("Saving worlds");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = server.try_wait().unwrap() {
+            break status;
+        }
+        assert!(std::time::Instant::now() < deadline, "the server stops");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+    assert!(dir.join("world/level.dat").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
