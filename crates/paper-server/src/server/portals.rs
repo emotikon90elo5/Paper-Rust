@@ -659,6 +659,7 @@ impl Server {
             return false;
         }
         if used {
+            self.award_stat(id, "minecraft:used", item, 1);
             let pitch = rand::thread_rng().gen::<f32>() * 0.4 + 0.8;
             let sound = if item == "minecraft:fire_charge" { "minecraft:item.firecharge.use" } else { "minecraft:item.flintandsteel.use" };
             self.play_sound(world, sound_at, sound, category::BLOCKS, 1.0, pitch, Some(id));
@@ -707,6 +708,7 @@ impl Server {
         }
         let pitch = 0.33 + rng.gen::<f32>() * (0.5 - 0.33);
         self.play_sound(world, Vec3::new(loc.x, loc.y, loc.z), "minecraft:entity.ender_eye.launch", category::NEUTRAL, 1.0, pitch, None);
+        self.award_stat(id, "minecraft:used", "minecraft:ender_eye", 1);
         if !creative {
             let rest = if stack.count > 1 { Slot(Some(stack.with_count(stack.count - 1))) } else { Slot::EMPTY };
             self.set_inventory_slot(id, slot, rest);
@@ -730,6 +732,7 @@ impl Server {
         }
         let Some(with_eye) = blocks::with_property(state, "eye", "true") else { return false };
         self.set_block_and_update(world, use_on.pos, with_eye);
+        self.award_stat(id, "minecraft:used", "minecraft:ender_eye", 1);
         // Particles and sound of the eye going in.
         self.broadcast_level_event(world, 1503, use_on.pos, 0, false);
         if !creative {

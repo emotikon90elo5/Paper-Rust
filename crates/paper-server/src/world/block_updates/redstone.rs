@@ -16,7 +16,7 @@
 //! signals off (`Level::without_wire_signals`), so wire power never passes through blocks.
 
 use super::state::{block, block_id, block_name, block_set, cycle, default_of, default_state, get_bool, get_dir, get_int, kind, prop, set_bool, set_int, with};
-use super::{flags, java_hash_order, sound_source, Dir, Interaction, Kind, Level, PosExt, UseContext};
+use super::{Effect, flags, java_hash_order, sound_source, Dir, Interaction, Kind, Level, PosExt, UseContext};
 use crate::world::chunk::ChunkPos;
 use crate::world::ticks::TickPriority;
 use crate::world::World;
@@ -641,11 +641,16 @@ pub fn button_use(level: &mut Level, state: u32, pos: BlockPos, ctx: UseContext)
     if powered(state) {
         return Interaction::Consume;
     }
+    button_press(level, state, pos, Some(ctx.player));
+    Interaction::Success
+}
+
+/// `ButtonBlock.press`, by `player` (whose client plays the sound itself) or a burst.
+pub fn button_press(level: &mut Level, state: u32, pos: BlockPos, player: Option<i32>) {
     level.set_block(pos, set_bool(state, "powered", true), flags::ALL);
     attached_update_neighbours(level, state, pos);
     level.schedule_tick(pos, block_id(state), button_press_ticks(state));
-    button_sound(level, Some(ctx.player), pos, state, true);
-    Interaction::Success
+    button_sound(level, player, pos, state, true);
 }
 
 /// A pressed button pops out again (nothing keeps it pressed without arrows).
@@ -1022,7 +1027,7 @@ pub fn note_update_shape(level: &Level, state: u32, pos: BlockPos, dir: Dir) -> 
     }
 }
 
-fn play_note(level: &mut Level, state: u32, pos: BlockPos) {
+pub fn play_note(level: &mut Level, state: u32, pos: BlockPos) {
     let instrument = prop(state, "instrument").unwrap_or("harp");
     if mob_head_instrument(instrument) || super::state::is_air(level.state(pos.above())) {
         level.block_event(pos, block_id(state), 0, 0);
@@ -1048,17 +1053,38 @@ pub fn note_use(level: &mut Level, state: u32, pos: BlockPos, _ctx: UseContext) 
     Interaction::Success
 }
 
-/// The note block event: plays the sound (clients add the note particle themselves).
-pub fn note_trigger(level: &mut Level, state: u32, pos: BlockPos) -> bool {
-    let instrument = prop(state, "instrument").unwrap_or("harp");
-    let pitch = if mob_head_instrument(instrument) { 1.0 } else { 2f32.powf((get_int(state, "note") - 12) as f32 / 12.0) };
+/// The sound and pitch of a note; `None` for a player head's, which is in its block entity
+/// (not modelled).
+pub fn note_sound(instrument: &str, note: i32) -> Option<(String, f32)> {
+    let pitch = if mob_head_instrument(instrument) { 1.0 } else { 2f32.powf((note - 12) as f32 / 12.0) };
     let sound = match instrument {
-        // Player heads play the sound stored in their block entity; not modelled.
-        "custom_head" => return false,
+        "custom_head" => return None,
         "dragon" => "minecraft:block.note_block.imitate.ender_dragon".to_owned(),
         i if mob_head_instrument(i) => format!("minecraft:block.note_block.imitate.{i}"),
         i => format!("minecraft:block.note_block.{i}"),
     };
+    Some((sound, pitch))
+}
+
+/// The note block event: plays the sound (clients add the note particle themselves). With
+/// plugins listening, the server plays it once it has asked them.
+pub fn note_trigger(level: &mut Level, state: u32, pos: BlockPos) -> bool {
+    if level.world.updates.vetting.notes {
+        level.world.updates.effects.push(Effect::Note { pos, state });
+        return false;
+    }
+    let Some((sound, pitch)) = note_sound(prop(state, "instrument").unwrap_or("harp"), get_int(state, "note")) else { return false };
     level.play_sound(None, pos, &sound, sound_source::RECORDS, 3.0, pitch);
     true
+}
+
+/// `BellBlock.neighborChanged`: a rising signal rings it.
+pub fn bell_neighbor_changed(level: &mut Level, state: u32, pos: BlockPos) {
+    let signal = level.has_neighbor_signal(pos);
+    if signal != powered(state) {
+        if signal {
+            level.world.updates.effects.push(Effect::Bell { pos });
+        }
+        level.set_block(pos, set_bool(state, "powered", signal), flags::ALL);
+    }
 }

@@ -54,6 +54,19 @@ fn schedule_water_tick(level: &mut Level, pos: BlockPos) {
     level.schedule_fluid_tick(pos, water.type_id(), delay);
 }
 
+/// Sets a door, trapdoor or fence gate to `new` (open or shut), with its sound, as a burst
+/// does (`DoorBlock.setOpen`).
+pub fn swing(level: &mut Level, new: u32, pos: BlockPos) {
+    let open = get_bool(new, "open");
+    let sound = match super::kind(new) {
+        Kind::Door { .. } => door_sound(new, open),
+        Kind::Trapdoor { .. } => trapdoor_sound(new, open),
+        _ => fence_gate_sound(new, open),
+    };
+    level.set_block(pos, new, flags::CLIENTS | flags::IMMEDIATE);
+    play(level, None, pos, sound);
+}
+
 // --- doors ------------------------------------------------------------------------------------
 
 pub fn door_can_survive(level: &Level, state: u32, pos: BlockPos) -> bool {

@@ -759,6 +759,7 @@ impl Server {
         for (ticks, by) in ignite {
             self.set_on_fire(world, id, ticks, by);
         }
+        self.mob_inside_blocks(world, id);
         for (damage, amount) in hurts {
             self.hurt_entity(world, id, damage, amount);
             if self.worlds[world].entities.get(&id).is_none_or(|e| !e.is_alive()) {

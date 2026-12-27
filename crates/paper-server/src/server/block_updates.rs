@@ -177,6 +177,7 @@ impl Server {
             structures: listens("StructureGrowEvent"),
             portals: listens("PortalCreateEvent"),
             tnt: listens("TNTPrimeEvent"),
+            notes: listens("NotePlayEvent"),
         };
         for index in 0..self.worlds.len() {
             self.worlds[index].updates.vetting = vetting;
@@ -373,6 +374,10 @@ impl Server {
                 Effect::CheckPlate { pos } => self.check_pressure_plate(world, pos),
                 Effect::CheckTripwire { pos } => self.check_tripwire(world, pos),
                 Effect::CheckDetectorRail { pos } => self.check_detector_rail(world, pos),
+                Effect::Note { pos, state } => self.play_note_for_plugins(world, pos, state),
+                Effect::Bell { pos } => {
+                    self.ring_bell(world, pos, None, None);
+                }
                 Effect::Craft { pos } => self.crafter_craft(world, pos),
                 Effect::CrafterPowered { pos } => self.send_crafter_data(world, pos),
             }

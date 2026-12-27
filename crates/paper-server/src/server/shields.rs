@@ -67,7 +67,12 @@ impl Server {
         let blocked = amount;
         let mut rng = rand::thread_rng();
         self.play_sound(world, at, "minecraft:item.shield.block", category::PLAYERS, 1.0, 0.8 + rng.gen::<f32>() * 0.4, None);
-        // `hurtBlockingItem`: from 3 damage up, a point and one per point blocked.
+        // `hurtBlockingItem` counts the shield as used, and from 3 damage up wears it a point
+        // and one per point blocked.
+        let held = self.players.get(&id).and_then(|p| p.inventory[slot].0.as_ref().map(super::usables::item_name));
+        if let Some(name) = held {
+            self.award_stat(id, "minecraft:used", name, 1);
+        }
         if blocked >= 3.0 && self.players.get(&id).is_some_and(|p| p.game_mode != crate::config::GameMode::Creative) {
             let wear = (1.0 + blocked).floor() as i32;
             self.wear_player_item(id, slot, wear, false);

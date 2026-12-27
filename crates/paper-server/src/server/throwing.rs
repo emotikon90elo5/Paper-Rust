@@ -191,6 +191,7 @@ impl Server {
             return;
         }
         if let Some((_, block)) = block_hit {
+            self.projectile_hits_block(world, block, entry_face(from, vel, block), end, owner);
             if wind {
                 // Just short of the block, so the burst is not inside it.
                 self.wind_charge_bursts(world, id, end.sub(vel.normalize().scale(0.25)), None);
@@ -727,7 +728,7 @@ impl Server {
 
 /// The side of the block at `block` a ray from `from` along `dir` enters by (0 down, 1 up,
 /// 2 north, 3 south, 4 west, 5 east), taking the block as a full cube.
-fn entry_face(from: Vec3, dir: Vec3, block: BlockPos) -> usize {
+pub(super) fn entry_face(from: Vec3, dir: Vec3, block: BlockPos) -> usize {
     let axes = [(from.x, dir.x, block.x as f64, 4, 5), (from.y, dir.y, block.y as f64, 0, 1), (from.z, dir.z, block.z as f64, 2, 3)];
     let mut best = (f64::NEG_INFINITY, 1);
     for (o, d, low, negative, positive) in axes {

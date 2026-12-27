@@ -82,9 +82,6 @@ impl Server {
                     let p = &self.players[&id];
                     let (w, at) = (p.world, Vec3::new(p.loc.x, p.loc.y, p.loc.z));
                     self.play_sound(w, at, "minecraft:entity.item.break", category::PLAYERS, 0.8, 0.8 + rand::thread_rng().gen::<f32>() * 0.4, None);
-                    if let Some(item) = paper_data::items::get(stack.item as u32) {
-                        self.award_stat(id, "minecraft:broken", item.name, 1);
-                    }
                 }
                 let item = self.players[&id].inventory[slot].clone();
                 self.set_inventory_slot(id, slot, item);
@@ -245,6 +242,12 @@ impl Server {
         }
         // Weapons wear with use (`weapon.item_damage_per_attack`).
         if let Some(stack) = weapon.0.as_ref() {
+            // A hit with a weapon counts it as used (`ItemStack.hurtEnemy`).
+            if item_data::by_id(stack.item as u32).raw.as_ref().is_some_and(|r| r.get("weapon").is_some()) {
+                if let Some(item) = paper_data::items::get(stack.item as u32) {
+                    self.award_stat(id, "minecraft:used", item.name, 1);
+                }
+            }
             // An empty `weapon` component means the default of one point per attack.
             let per_attack = item_data::by_id(stack.item as u32).raw.as_ref().and_then(|r| r.get("weapon")).map_or(0, |w| w.get("item_damage_per_attack").and_then(|v| v.as_i64()).unwrap_or(1)) as i32;
             if per_attack > 0 && self.players.get(&id).is_some_and(|p| p.game_mode != GameMode::Creative) {
@@ -728,6 +731,7 @@ impl Server {
         }
         let pitch = 1.0 / (rand::thread_rng().gen::<f32>() * 0.4 + 1.2) + power * 0.5;
         self.play_sound(world, Vec3::new(loc.x, loc.y, loc.z), "minecraft:entity.arrow.shoot", category::PLAYERS, 1.0, pitch, None);
+        self.award_stat(id, "minecraft:used", "minecraft:bow", 1);
         if !creative && self.wear_player_item(id, bow_slot, 1, false) {
             if let Some(p) = self.players.get_mut(&id) {
                 p.equipment_dirty = true;
@@ -877,7 +881,11 @@ impl Server {
             return;
         }
 
-        let e = self.worlds[world].entities.get_mut(&id).unwrap();
+        if let Some((_, block)) = block_hit {
+            self.projectile_hits_block(world, block, super::throwing::entry_face(from, vel, block), end, owner);
+        }
+        // (Ringing a bell runs plugins: the arrow may be gone.)
+        let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
         if let Some((_, block)) = block_hit {
             // Stick into the block, just short of its surface.
             e.pos = end.sub(vel.normalize().scale(0.05));
