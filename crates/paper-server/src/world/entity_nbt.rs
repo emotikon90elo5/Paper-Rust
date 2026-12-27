@@ -320,6 +320,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
             if let Some(merchant) = &mob.merchant {
                 merchant.save(&mut c, dimension, e.info.name == "minecraft:villager");
             }
+            if let Some(zombie) = &mob.zombie {
+                zombie.save(&mut c, dimension);
+            }
             if let Some(carried) = mob.carried {
                 c.insert("carriedBlockState", state_nbt(carried));
             }
@@ -560,6 +563,7 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                 love_cause: None,
                 egg_time: c.i32("EggLayTime").unwrap_or(6000),
                 merchant: crate::server::villagers::is_merchant(&info.name).then(|| Box::new(crate::world::merchant::Merchant::load(c, info.name == "minecraft:villager"))),
+                zombie: (info.name == "minecraft:zombie_villager").then(|| Box::new(crate::world::merchant::ZombieVillager::load(c))),
                 carried: c.get("carriedBlockState").and_then(state_from_nbt),
                 creepy: false,
                 stared_at: false,
@@ -700,6 +704,7 @@ mod tests {
             love_cause: None,
             egg_time: 0,
             merchant: None,
+            zombie: None,
             carried: None,
             creepy: false,
             stared_at: false,

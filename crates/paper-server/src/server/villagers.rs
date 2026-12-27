@@ -3,8 +3,8 @@
 //! server jar), the trading window with its prices, experience and levels, restocking at
 //! the workstation, gossip, and the wandering trader spawner.
 //!
-//! What is not here: breeding, sleeping in beds, meeting at bells, farming, iron golems and
-//! zombie villagers (villagers wander, panic and work, but keep no home).
+//! Their homes, days, farming, families and golems are in `server::village`, zombie
+//! villagers in `server::zombie_villagers`.
 
 use super::containers::{MenuKind, MerchantRef};
 use super::effects::ActiveEffect;
@@ -280,15 +280,15 @@ impl Trades {
 // --- the game ------------------------------------------------------------------------------
 
 /// A villager's or trader's state, if `id` is one.
-fn merchant_of(world: &World, id: i32) -> Option<&Merchant> {
+pub(super) fn merchant_of(world: &World, id: i32) -> Option<&Merchant> {
     world.entities.get(&id)?.mob()?.merchant.as_deref()
 }
 
-fn merchant_mut(world: &mut World, id: i32) -> Option<&mut Merchant> {
+pub(super) fn merchant_mut(world: &mut World, id: i32) -> Option<&mut Merchant> {
     world.entities.get_mut(&id)?.mob_mut()?.merchant.as_deref_mut()
 }
 
-fn center(pos: BlockPos) -> Vec3 {
+pub(super) fn center(pos: BlockPos) -> Vec3 {
     Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5)
 }
 
@@ -439,7 +439,7 @@ impl Server {
         let villager = e.info.name == VILLAGER;
         let Some(mob) = e.mob() else { return false };
         let Some(m) = mob.merchant.as_deref() else { return false };
-        if held.is_some_and(|s| items::get(s.item as u32).is_some_and(|i| i.name == "minecraft:villager_spawn_egg")) || mob.living.is_dead() || m.trading_player.is_some() {
+        if held.is_some_and(|s| items::get(s.item as u32).is_some_and(|i| i.name == "minecraft:villager_spawn_egg")) || mob.living.is_dead() || m.trading_player.is_some() || m.life.sleeping.is_some() {
             return false;
         }
         if mob.baby {
@@ -897,7 +897,7 @@ impl Server {
     }
 
     /// A place to stand next to a workstation.
-    fn spot_next_to(&self, world: usize, pos: BlockPos) -> Option<Vec3> {
+    pub(super) fn spot_next_to(&self, world: usize, pos: BlockPos) -> Option<Vec3> {
         let w = &self.worlds[world];
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
             for dy in [0, -1, 1] {
@@ -913,6 +913,8 @@ impl Server {
     /// Every tick: villagers and wandering traders, then the wandering trader spawner.
     pub(super) fn tick_merchants(&mut self) {
         for world in 0..self.worlds.len() {
+            self.tick_zombie_villagers(world);
+            self.look_around_villages(world);
             let ids: Vec<i32> = self.worlds[world].entities.iter().filter(|(_, e)| e.is_alive() && e.mob().is_some_and(|m| m.merchant.is_some())).map(|(id, _)| *id).collect();
             for id in ids {
                 self.tick_merchant(world, id);
@@ -994,7 +996,8 @@ impl Server {
                 self.add_effect(world, id, effect, "VILLAGER_TRADE");
             }
         }
-        if baby {
+        let busy = self.tick_village(world, id);
+        if baby || busy {
             return;
         }
         self.tick_job_site(world, id, pos, age, day_time);
@@ -1111,6 +1114,9 @@ impl Server {
         }
         let sound = format!("minecraft:entity.villager.work_{}", path_of(&profession));
         self.play_sound(world, pos, &sound, category::NEUTRAL, 1.0, 1.0, None);
+        if profession == "minecraft:farmer" {
+            self.bake_bread(world, id);
+        }
         if self.should_restock(world, id) {
             self.restock(world, id);
         }
@@ -1142,6 +1148,8 @@ impl Server {
             return;
         }
         let pos = e.pos;
+        self.stop_villager_sleeping(world, id);
+        let Some(e) = self.worlds[world].entities.get(&id) else { return };
         if let Some(m) = e.mob().and_then(|m| m.merchant.as_deref()) {
             if let Some(player) = m.trading_player {
                 self.close_menu(player, true);

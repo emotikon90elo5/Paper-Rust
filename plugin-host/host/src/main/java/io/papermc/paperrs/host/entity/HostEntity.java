@@ -1556,6 +1556,33 @@ public final class HostEntity implements HostProxies.Backed {
         this.villager("villager.reset_offers");
     }
 
+    /** {@code Villager#sleep}: lies down in the bed whose head is at the location. */
+    public boolean sleep(final org.bukkit.Location location) {
+        com.google.common.base.Preconditions.checkArgument(location != null, "Location cannot be null");
+        this.villager("villager.sleep", "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ());
+        return true;
+    }
+
+    public void wakeup() {
+        com.google.common.base.Preconditions.checkState(this.isSleeping(), "Cannot wakeup if not sleeping");
+        this.villager("villager.wakeup");
+    }
+
+    public org.bukkit.entity.@Nullable ZombieVillager zombify() {
+        final Object result = this.villager("villager.zombify");
+        return result == null ? null : (org.bukkit.entity.ZombieVillager) Entities.of(this.server, Values.map(result));
+    }
+
+    /** {@code ZombieVillager#getVillagerProfession}. */
+    public org.bukkit.entity.Villager.Profession getVillagerProfession() {
+        return this.getProfession();
+    }
+
+    /** {@code ZombieVillager#isConverting}. */
+    public boolean isConverting() {
+        return Values.bool(this.state(), "converting", false);
+    }
+
     public org.bukkit.entity.Villager.Profession getProfession() {
         return org.bukkit.Registry.VILLAGER_PROFESSION.getOrThrow(org.bukkit.NamespacedKey.fromString(Values.str(this.state(), "profession", "minecraft:none")));
     }
@@ -2051,7 +2078,7 @@ public final class HostEntity implements HostProxies.Backed {
     }
 
     public boolean isSleeping() {
-        return false;
+        return Values.bool(this.state(), "sleeping", false);
     }
 
     public boolean isClimbing() {

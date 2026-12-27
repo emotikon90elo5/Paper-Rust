@@ -152,6 +152,7 @@ public final class HostEvents {
         GATED.put("CreeperPowerEvent", org.bukkit.event.entity.CreeperPowerEvent.class);
         GATED.put("PigZapEvent", org.bukkit.event.entity.PigZapEvent.class);
         GATED.put("EntityZapEvent", com.destroystokyo.paper.event.entity.EntityZapEvent.class);
+        GATED.put("EntityBreedEvent", org.bukkit.event.entity.EntityBreedEvent.class);
         GATED.put("EntityTransformEvent", org.bukkit.event.entity.EntityTransformEvent.class);
         GATED.put("VehicleEnterEvent", org.bukkit.event.vehicle.VehicleEnterEvent.class);
         GATED.put("VehicleExitEvent", org.bukkit.event.vehicle.VehicleExitEvent.class);
@@ -1389,6 +1390,29 @@ public final class HostEvents {
                     org.bukkit.event.entity.EntityTransformEvent.TransformReason.LIGHTNING);
                 event.callEvent();
                 yield Values.of("cancelled", event.isCancelled());
+            }
+            case "event.entity_transform" -> {
+                final org.bukkit.entity.Entity entity = io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("entity")));
+                final org.bukkit.entity.Entity into = io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("into")));
+                if (entity == null || into == null) {
+                    yield Values.of();
+                }
+                final org.bukkit.event.entity.EntityTransformEvent event = new org.bukkit.event.entity.EntityTransformEvent(entity, List.of(into),
+                    org.bukkit.event.entity.EntityTransformEvent.TransformReason.valueOf(Values.str(args, "reason", "UNKNOWN")));
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
+            }
+            case "event.entity_breed" -> {
+                if (!(io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("child"))) instanceof org.bukkit.entity.LivingEntity child)
+                    || !(io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("mother"))) instanceof org.bukkit.entity.LivingEntity mother)
+                    || !(io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("father"))) instanceof org.bukkit.entity.LivingEntity father)) {
+                    yield Values.of();
+                }
+                final org.bukkit.entity.LivingEntity breeder = args.get("breeder") instanceof Map<?, ?> ref
+                    && io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(ref)) instanceof org.bukkit.entity.LivingEntity living ? living : null;
+                final org.bukkit.event.entity.EntityBreedEvent event = new org.bukkit.event.entity.EntityBreedEvent(child, mother, father, breeder, null, Values.i32(args, "experience", 0));
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled(), "experience", event.getExperience());
             }
             case "event.vehicle_damage" -> this.entities.vehicleDamage(args, false);
             case "event.vehicle_destroy" -> this.entities.vehicleDamage(args, true);

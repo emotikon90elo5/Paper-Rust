@@ -2419,6 +2419,39 @@ pub fn on_zap(server: &mut Server, world: usize, entity: i32, bolt: i32, into: i
     }
 }
 
+/// `EntityTransformEvent` (reason `INFECTION` or `CURED`): `entity` is to become the new mob
+/// `into`. Returns whether plugins let it.
+pub fn on_villager_transform(server: &mut Server, world: usize, entity: i32, into: i32, reason: &str) -> bool {
+    if !listens(server, "EntityTransformEvent") || ![entity, into].iter().all(|e| server.worlds[world].entities.contains_key(e)) {
+        return true;
+    }
+    let args = bmap! { "entity" => actor_value(server, world, entity), "into" => actor_value(server, world, into), "reason" => reason };
+    match fire(server, "EntityTransformEvent", "event.entity_transform", args) {
+        Some(result) => result.bool("cancelled") != Some(true),
+        None => true,
+    }
+}
+
+/// `EntityBreedEvent`: `mother` and `father` are to have `child`, fed by the player
+/// `breeder`, for `experience`. Returns the experience to give, or `None` if cancelled.
+pub fn on_breed(server: &mut Server, world: usize, child: i32, mother: i32, father: i32, breeder: Option<i32>, experience: i32) -> Option<i32> {
+    if !listens(server, "EntityBreedEvent") || ![child, mother, father].iter().all(|e| server.worlds[world].entities.contains_key(e)) {
+        return Some(experience);
+    }
+    let args = bmap! {
+        "child" => actor_value(server, world, child),
+        "mother" => actor_value(server, world, mother),
+        "father" => actor_value(server, world, father),
+        "breeder" => breeder.map(|b| actor_value(server, world, b)),
+        "experience" => experience,
+    };
+    match fire(server, "EntityBreedEvent", "event.entity_breed", args) {
+        Some(result) if result.bool("cancelled") == Some(true) => None,
+        Some(result) => Some(result.i32("experience").unwrap_or(experience)),
+        None => Some(experience),
+    }
+}
+
 /// `VehicleDamageEvent`: the vehicle `vehicle` (a boat) is to take `amount` from `damage`. The
 /// amount plugins leave, or `None` if they cancelled it.
 pub fn on_vehicle_damage(server: &mut Server, world: usize, vehicle: i32, damage: &crate::server::survival::Damage, amount: f32) -> Option<f32> {

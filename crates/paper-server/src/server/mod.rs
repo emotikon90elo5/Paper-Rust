@@ -81,7 +81,9 @@ pub mod workstations;
 pub mod stations;
 pub mod survival;
 pub mod usercache;
+pub mod village;
 pub mod villagers;
+pub mod zombie_villagers;
 mod view;
 
 pub use join::info_entry as join_info_entry;
@@ -332,6 +334,8 @@ pub struct Server {
     pub loot: loot::LootTables,
     /// Villager and wandering trader trades from the vanilla data.
     pub trades: villagers::Trades,
+    /// Where villagers, the monsters near them, beds and bells are (see [`village`]).
+    pub(crate) village: village::Cache,
     /// Crafting and smelting recipes from the vanilla data.
     pub recipes: Option<Arc<recipes::Recipes>>,
     /// `minecraft:damage_type` entries (death messages, exhaustion, difficulty scaling).
@@ -572,6 +576,7 @@ impl Server {
             io,
             loot: loot::LootTables::new(vanilla.clone()),
             trades: villagers::Trades::new(vanilla.clone()),
+            village: Default::default(),
             recipes: vanilla.as_ref().map(|v| Arc::new(recipes::Recipes::load(v))),
             damage_types: survival::load_damage_types(vanilla.as_deref()),
             spawner_cache: Default::default(),

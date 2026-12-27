@@ -269,6 +269,11 @@ impl Server {
         }
         let Some(mob) = e.mob().filter(|m| !m.living.is_dead()) else { return };
         let (name, baby, sheared, age, in_love) = (e.info.name.clone(), mob.baby, mob.sheared, mob.age, mob.in_love);
+        // A golden apple starts a weakened zombie villager's cure.
+        if held.as_ref().is_some_and(|s| item_name(s) == "minecraft:golden_apple") && name == "minecraft:zombie_villager" {
+            self.cure_with_apple(id, world, target, hand);
+            return;
+        }
         let merchant = mob.merchant.is_some();
         let name_tag = held.as_ref().is_some_and(|s| item_name(s) == "minecraft:name_tag");
         // A spawn egg of the mob's own kind makes a baby beside it (`spawnOffspringFromSpawnEgg`).
@@ -556,16 +561,29 @@ impl Server {
         let colors = (ea.mob().map_or(0, |m| m.variant), eb.mob().map_or(0, |m| m.variant));
         // The player who fed either parent counts the breeding.
         let breeder = ea.mob().and_then(|m| m.love_cause).or_else(|| eb.mob().and_then(|m| m.love_cause));
+        // The baby is made before plugins hear of the breeding (`EntityBreedEvent`), and only
+        // joins the world if they let it.
+        let Some(baby) = self.spawn_mob_unannounced(world, &name, pos, SpawnReason::Breeding) else { return };
+        let xp = rand::thread_rng().gen_range(1..=7);
+        let bred = crate::plugins::events::on_breed(self, world, baby, a, b, breeder, xp);
         for parent in [a, b] {
             if let Some(m) = self.worlds[world].entities.get_mut(&parent).and_then(|e| e.mob_mut()) {
-                m.age = 6000;
+                if bred.is_some() {
+                    m.age = 6000;
+                }
                 m.in_love = 0;
                 m.love_cause = None;
                 m.brain.love_time = 0;
                 m.brain.path.clear();
             }
         }
-        let Some(baby) = self.spawn_mob(world, &name, pos, SpawnReason::Breeding) else { return };
+        let Some(xp) = bred else {
+            if let Some(e) = self.worlds[world].entities.get_mut(&baby) {
+                e.removed = true;
+            }
+            return;
+        };
+        crate::plugins::events::on_creature_spawn(self, world, baby, SpawnReason::Breeding);
         let variant = self.offspring_variant(world, &name, pos, colors.0, colors.1);
         if let Some(e) = self.worlds[world].entities.get_mut(&baby) {
             if let Some(m) = e.mob_mut() {
@@ -581,8 +599,7 @@ impl Server {
         if let Some(player) = breeder {
             self.award_stat(player, super::stats::CUSTOM, "minecraft:animals_bred", 1);
         }
-        if self.worlds[world].rules.bool("mob_drops") {
-            let xp = rand::thread_rng().gen_range(1..=7);
+        if xp > 0 && self.worlds[world].rules.bool("mob_drops") {
             self.award_experience(world, pos, xp);
         }
     }

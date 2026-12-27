@@ -425,6 +425,8 @@ pub struct Mob {
     pub egg_time: i32,
     /// Villagers and wandering traders: profession, trades, experience, gossip.
     pub merchant: Option<Box<crate::world::merchant::Merchant>>,
+    /// Zombie villagers: the villager they were and their cure (see `server::zombie_villagers`).
+    pub zombie: Option<Box<crate::world::merchant::ZombieVillager>>,
     /// Endermen: the block they carry, whether they scream (`DATA_CREEPY`, angry) and whether
     /// a player stared at them (`DATA_STARED_AT`).
     pub carried: Option<u32>,

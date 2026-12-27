@@ -118,7 +118,13 @@ pub fn entity_value(server: &Server, world: usize, e: &Entity) -> Value {
             out.set("target", target);
             let category = &e.info.category;
             out.set("category", category.clone());
+            if let Some(zombie) = &m.zombie {
+                out.set("villager_type", zombie.data.villager_type.clone());
+                out.set("profession", zombie.data.profession.clone());
+                out.set("converting", zombie.conversion.is_some());
+            }
             if let Some(merchant) = m.merchant.as_deref() {
+                out.set("sleeping", merchant.life.sleeping.is_some());
                 out.set("villager_type", merchant.villager_type.clone());
                 out.set("profession", merchant.profession.clone());
                 out.set("villager_level", merchant.level);
