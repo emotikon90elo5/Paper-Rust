@@ -164,7 +164,7 @@ fn the_last_eye_opens_the_end_and_the_exit_portal_leads_home() {
 
     // The dragon appears; once it is dead the exit portal opens and rolls the credits.
     // Alice flies over to the centre of the island first (the test view distance is short).
-    alice.move_to(4.5, 80.0, 0.5);
+    alice.walk_to(4.5, 80.0, 0.5);
     alice.find(TIMEOUT, |c: &play::LevelChunkWithLight| c.x == 0 && c.z == 0).expect("the island centre arrives");
     let dragon = (0..600)
         .find_map(|_| {
@@ -197,7 +197,7 @@ fn the_last_eye_opens_the_end_and_the_exit_portal_leads_home() {
         .unwrap()
         .expect("exit portal");
     alice.clear_backlog();
-    alice.move_to(1.5, exit_y as f64, 0.5);
+    alice.walk_to(1.5, exit_y as f64, 0.5);
     let win: play::GameEvent = alice.find(TIMEOUT, |g: &play::GameEvent| g.event == play::game_event::WIN_GAME).expect("credits");
     assert_eq!(win.value, 1.0, "first time: show the credits");
     alice.send(&play::ClientCommand { action: VarInt(0) });

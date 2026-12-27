@@ -409,6 +409,19 @@ impl Client {
         self.send(&play::MovePlayerPos { x, y, z, flags: 1 });
         self.send(&play::ClientTickEnd {});
     }
+
+    /// `move_to` for places further than a tick's movement: in steps, a tick apart.
+    pub fn walk_to(&mut self, x: f64, y: f64, z: f64) {
+        let from = self.position;
+        let (dx, dy, dz) = (x - from.0, y - from.1, z - from.2);
+        let steps = ((dx * dx + dy * dy + dz * dz).sqrt() / 8.0).ceil().max(1.0);
+        for i in 1..steps as i32 {
+            let part = i as f64 / steps;
+            self.move_to(from.0 + dx * part, from.1 + dy * part, from.2 + dz * part);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.move_to(x, y, z);
+    }
 }
 
 pub fn packet_id(frame: &[u8]) -> i32 {

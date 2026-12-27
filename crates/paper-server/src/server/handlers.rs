@@ -316,6 +316,17 @@ impl Server {
         }
         // A rider sits on its vehicle: only where it looks counts.
         let pos = if player.vehicle.is_some() { None } else { pos };
+        if let Some((x, y, z)) = pos {
+            let now = Instant::now();
+            let (at, limit) = ((player.loc.x, player.loc.y, player.loc.z), player.move_limit(now));
+            if !player.movement.allows(now, at, (x, y, z), limit) && player.move_checked(&self.worlds[player.world].rules) {
+                log::warn!("{} moved too quickly! {:.2},{:.2},{:.2}", player.name(), x - at.0, y - at.1, z - at.2);
+                let (yaw, pitch) = rot.unwrap_or((player.loc.yaw, player.loc.pitch));
+                let back = Location { yaw, pitch: pitch.clamp(-90.0, 90.0), ..player.loc };
+                self.teleport(id, back);
+                return;
+            }
+        }
         let old_chunk = player.loc.chunk();
         let (old_loc, was_on_ground) = (player.loc, player.on_ground);
         if let Some((x, y, z)) = pos {

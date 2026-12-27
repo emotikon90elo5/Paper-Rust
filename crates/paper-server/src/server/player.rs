@@ -96,6 +96,68 @@ pub struct KeepAlive {
     pub latency: i32,
 }
 
+/// How far a client's movement packets may take a player, or the vehicle it steers: vanilla's
+/// "moved too quickly" (`ServerGamePacketListenerImpl.handleMovePlayer`).
+///
+/// Vanilla measures from where the player was at the start of the tick and allows ten blocks
+/// (squared, 100 for each of up to five packets a tick). After a lag the packets of many
+/// ticks come at once, which vanilla sends back when they add up to more; here, as in Paper,
+/// time that passed without packets is credit for them.
+#[derive(Debug)]
+pub struct MoveCheck {
+    /// Where the player was when the tick began, or where the server last put them.
+    from: (f64, f64, f64),
+    /// Where the last packet left the player; elsewhere now, the server moved them.
+    last: (f64, f64, f64),
+    /// Packets since the tick began.
+    packets: u32,
+    /// Ticks the client may still send packets for, as of `credited`.
+    credit: f64,
+    credited: Instant,
+}
+
+impl MoveCheck {
+    /// Blocks a tick, as in vanilla (with an elytra, the square root of 300).
+    pub const LIMIT: f64 = 10.0;
+    pub const GLIDING_LIMIT: f64 = 17.320508075688775;
+    /// Packets a tick that count without credit.
+    const BURST: u32 = 5;
+    /// The most ticks to catch up on, as in Paper.
+    const MAX_CREDIT: f64 = 20.0;
+
+    pub fn new(now: Instant) -> Self {
+        Self { from: (0.0, 0.0, 0.0), last: (0.0, 0.0, 0.0), packets: 0, credit: 1.0, credited: now }
+    }
+
+    /// A tick begins.
+    pub fn tick(&mut self) {
+        self.credit = (self.credit - self.packets as f64).max(0.0);
+        self.packets = 0;
+        self.from = self.last;
+    }
+
+    /// Whether a packet may take the player from `at` to `to`, at `limit` blocks a tick.
+    pub fn allows(&mut self, now: Instant, at: (f64, f64, f64), to: (f64, f64, f64), limit: f64) -> bool {
+        if at != self.last {
+            // Teleported, respawned, off a vehicle, ...: movement starts over from there.
+            self.from = at;
+            self.last = at;
+        }
+        let passed = now.saturating_duration_since(self.credited).as_secs_f64() / super::TICK.as_secs_f64();
+        self.credit = (self.credit + passed).min(Self::MAX_CREDIT);
+        self.credited = now;
+        self.packets += 1;
+        let burst = (self.packets.min(Self::BURST) as f64).sqrt();
+        let ticks = (self.packets as f64).min(self.credit).max(burst);
+        let (dx, dy, dz) = (to.0 - self.from.0, to.1 - self.from.1, to.2 - self.from.2);
+        let allowed = dx * dx + dy * dy + dz * dz <= (limit * ticks).powi(2);
+        if allowed {
+            self.last = to;
+        }
+        allowed
+    }
+}
+
 /// See [`Player::dig_effects`].
 #[derive(Clone, Copy, Debug)]
 pub struct DigEffects {
@@ -221,6 +283,12 @@ pub struct Player {
     pub view: ChunkView,
     /// Id and target of a teleport the client has not confirmed yet.
     pub pending_teleport: Option<(i32, Location)>,
+    /// Bounds the client's movement, and that of the vehicle it steers.
+    pub movement: MoveCheck,
+    pub vehicle_movement: MoveCheck,
+    /// A velocity a plugin gave the player, in blocks a tick, and when: it may be faster than
+    /// anyone moves by themselves.
+    pub pushed: Option<(f64, Instant)>,
     pub next_teleport_id: i32,
     pub keep_alive: KeepAlive,
     /// The client finished loading terrain after joining or respawning.
@@ -413,6 +481,25 @@ impl Player {
         }
     }
 
+    /// Whether the client's movement is bounded at all (`shouldCheckPlayerMovement`).
+    pub fn move_checked(&self, rules: &crate::world::rules::GameRules) -> bool {
+        rules.bool("player_movement_check") && (!self.gliding || rules.bool("elytra_movement_check"))
+    }
+
+    /// The most blocks a tick the client may move the player: vanilla's limit, or more for
+    /// speeds effects, attributes or plugins gave that go beyond it.
+    pub fn move_limit(&self, now: Instant) -> f64 {
+        /// How long a push may carry a player.
+        const PUSH: std::time::Duration = std::time::Duration::from_secs(5);
+        let limit = if self.gliding { MoveCheck::GLIDING_LIMIT } else { MoveCheck::LIMIT };
+        // Walking covers about 2.2 times the speed a tick and flying about 11 times (22 when
+        // sprinting), of which there is a multiple left for jumps, ice and the like.
+        let walking = self.attributes.value("movement_speed") * 10.0;
+        let flying = if self.allow_flight { self.api.fly_speed as f64 * 40.0 } else { 0.0 };
+        let pushed = self.pushed.filter(|(speed, at)| speed.is_finite() && now.saturating_duration_since(*at) < PUSH).map_or(0.0, |(speed, _)| speed);
+        limit.max(walking).max(flying) + pushed
+    }
+
     /// The item in the main hand.
     pub fn held_item(&self) -> &Slot {
         &self.inventory[HOTBAR_START + self.held_slot as usize]
@@ -450,6 +537,54 @@ mod tests {
         // Vanilla loads a rounded square of roughly (2r+1)^2 chunks.
         assert!(count > 380 && count <= 441, "{count}");
         assert!(ChunkView::area(ChunkPos::new(5, -7), 4).all(|p| ChunkView::contains(ChunkPos::new(5, -7), 4, p)));
+    }
+
+    #[test]
+    fn movement_limits() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let at = |ticks: u64| start + Duration::from_millis(50 * ticks);
+        let x = |x: f64| (x, 64.0, 0.0);
+        let fresh = || {
+            let mut m = MoveCheck::new(start);
+            assert!(m.allows(start, x(0.0), x(0.0), MoveCheck::LIMIT));
+            m.tick();
+            m
+        };
+        // One packet: ten blocks.
+        assert!(fresh().allows(at(1), x(0.0), x(9.9), MoveCheck::LIMIT));
+        assert!(!fresh().allows(at(1), x(0.0), x(10.1), MoveCheck::LIMIT));
+        assert!(fresh().allows(at(1), x(0.0), x(17.0), MoveCheck::GLIDING_LIMIT));
+        // Waiting does not make one packet go further.
+        assert!(!fresh().allows(at(100), x(0.0), x(10.1), MoveCheck::LIMIT));
+
+        // Many packets in one tick do not add up beyond vanilla's five.
+        let mut m = fresh();
+        let mut reached = 0.0;
+        for _ in 0..100 {
+            if m.allows(at(1), x(reached), x(reached + 5.0), MoveCheck::LIMIT) {
+                reached += 5.0;
+            }
+        }
+        assert_eq!(reached, 20.0, "less than the square root of 500");
+
+        // After a lag of a second a glider's packets come at once, in one tick or in several
+        // the server is behind with.
+        for ticks_between in [false, true] {
+            let mut m = fresh();
+            for i in 0..20 {
+                if ticks_between {
+                    m.tick();
+                }
+                assert!(m.allows(at(20), x(i as f64 * 3.5), x((i + 1) as f64 * 3.5), MoveCheck::GLIDING_LIMIT), "packet {i}");
+            }
+        }
+
+        // The server moved the player: it goes on from there.
+        let mut m = fresh();
+        assert!(m.allows(at(1), x(0.0), x(1.0), MoveCheck::LIMIT));
+        assert!(m.allows(at(1), x(500.0), x(501.0), MoveCheck::LIMIT));
+        assert!(!m.allows(at(1), x(501.0), x(1.0), MoveCheck::LIMIT));
     }
 
     #[test]

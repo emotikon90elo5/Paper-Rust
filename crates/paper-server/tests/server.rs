@@ -203,8 +203,8 @@ fn players_see_each_other() {
     assert_eq!((moved.dx, moved.dy, moved.dz), (4096, 0, 0));
     assert!(moved.on_ground);
     // A long jump (more than 8 blocks) is sent as an absolute position.
-    bob.move_to(30.5, -60.0, 8.5);
-    let sync: play::EntityPositionSync = alice.find(TIMEOUT, |s: &play::EntityPositionSync| s.entity_id == bob.entity_id && s.x == 30.5).expect("absolute move");
+    bob.move_to(19.0, -60.0, 8.5);
+    let sync: play::EntityPositionSync = alice.find(TIMEOUT, |s: &play::EntityPositionSync| s.entity_id == bob.entity_id && s.x == 19.0).expect("absolute move");
     assert_eq!((sync.y, sync.z), (-60.0, 8.5));
     // Rotation.
     bob.send(&play::MovePlayerRot { yaw: 90.0, pitch: 10.0, flags: 1 });
@@ -249,9 +249,10 @@ fn far_apart_players_do_not_see_each_other() {
     alice.find(TIMEOUT, |a: &play::AddEntity| a.entity_id.0 == bob_id).expect("Alice sees Bob");
     expect_chunk(&mut bob, 0, 0);
 
-    // Bob walks far away: Alice's client is told to remove him; coming back re-adds him.
+    // Bob goes far away: Alice's client is told to remove him; coming back re-adds him.
     alice.clear_backlog();
-    bob.move_to(1000.5, -60.0, 8.5);
+    let teleport = |x: f64| server.handle.run(move |s| s.teleport(bob_id, paper_server::server::player::Location { x, y: -60.0, z: 8.5, yaw: 0.0, pitch: 0.0 })).unwrap();
+    teleport(1000.5);
     let removed: play::RemoveEntities = alice.find(TIMEOUT, |r: &play::RemoveEntities| r.entity_ids.contains(&VarInt(bob_id))).expect("Bob removed");
     assert_eq!(removed.entity_ids, vec![VarInt(bob.entity_id)]);
     // Bob's view follows him: new centre and chunks around it.
@@ -260,7 +261,7 @@ fn far_apart_players_do_not_see_each_other() {
     expect_chunk(&mut bob, 62, 0);
     assert!(bob.find(TIMEOUT, |f: &play::ForgetLevelChunk| f.x == 0 && f.z == 0).is_some(), "old chunks are unloaded");
 
-    bob.move_to(8.5, -60.0, 8.5);
+    teleport(8.5);
     let spawn: play::AddEntity = alice.find(TIMEOUT, |a: &play::AddEntity| a.entity_id.0 == bob_id).expect("Bob is back");
     assert_eq!(spawn.entity_id.0, bob.entity_id);
     assert_eq!(spawn.x, 8.5);

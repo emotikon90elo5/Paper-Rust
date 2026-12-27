@@ -125,3 +125,35 @@ fn joins_are_checked_again() {
     assert!(!joined);
     server.stop();
 }
+
+#[test]
+fn movement_that_is_too_quick_goes_back() {
+    let server = start_server(|_| {});
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(Duration::from_millis(300));
+    let id = alice.entity_id;
+    let at = |server: &paper_server::RunningServer| server.handle.run(move |s| s.players[&id].loc).unwrap();
+    let start = at(&server);
+
+    alice.move_to(start.x + 9.0, start.y, start.z);
+    alice.drain(Duration::from_millis(200));
+    assert_eq!(at(&server).x, start.x + 9.0, "nine blocks are fine");
+    alice.clear_backlog();
+
+    alice.move_to(start.x + 500.0, start.y, start.z);
+    let back: play::PlayerPosition = alice.expect();
+    assert_eq!(back.x, start.x + 9.0);
+    assert_eq!(at(&server).x, start.x + 9.0);
+    // Once the client confirmed (as this one does by itself), it moves on from there.
+    alice.move_to(start.x + 10.0, start.y, start.z);
+    alice.drain(Duration::from_millis(200));
+    assert_eq!(at(&server).x, start.x + 10.0);
+
+    // The game rule turns it off.
+    server.handle.run(|s| s.set_game_rule(0, "player_movement_check", paper_data::game_rules::Value::Bool(false))).unwrap();
+    alice.move_to(start.x + 300.0, start.y, start.z);
+    alice.drain(Duration::from_millis(200));
+    assert_eq!(at(&server).x, start.x + 300.0);
+    server.stop();
+}

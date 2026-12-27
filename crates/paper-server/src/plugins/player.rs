@@ -498,7 +498,10 @@ fn set(server: &mut Server, id: i32, args: &Value) -> Result<()> {
     if let Some(v) = velocity {
         // `Entity.setVelocity` on a player: the client moves itself, so it is told.
         let packet = play::SetEntityMotion { entity_id: VarInt(id), velocity: LpVec3(v.x, v.y, v.z) };
-        server.players[&id].conn.send(&packet);
+        if let Some(p) = server.players.get_mut(&id) {
+            p.pushed = Some((v.length(), std::time::Instant::now()));
+            p.conn.send(&packet);
+        }
         server.broadcast_to_viewers(id, &packet);
     }
     if resend_time {

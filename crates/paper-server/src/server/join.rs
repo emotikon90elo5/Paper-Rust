@@ -1,6 +1,6 @@
 //! Players entering and leaving the server.
 
-use super::player::{ChunkView, KeepAlive, Location, Player, INVENTORY_SLOTS};
+use super::player::{ChunkView, KeepAlive, Location, MoveCheck, Player, INVENTORY_SLOTS};
 use super::{JoinRequest, Kicked, Server};
 use crate::access::AccessLists;
 use crate::config::GameMode;
@@ -85,6 +85,9 @@ impl Server {
             inventory_state: 0,
             view: ChunkView::new(loc.chunk(), server_view),
             pending_teleport: None,
+            movement: MoveCheck::new(now),
+            vehicle_movement: MoveCheck::new(now),
+            pushed: None,
             next_teleport_id: 1,
             keep_alive: KeepAlive { last_sent: now, pending: None, latency: 0 },
             loaded: false,

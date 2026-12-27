@@ -426,6 +426,10 @@ impl Server {
     // --- per tick ----------------------------------------------------------------------------
 
     pub(super) fn tick_players(&mut self) {
+        for p in self.players.values_mut() {
+            p.movement.tick();
+            p.vehicle_movement.tick();
+        }
         for id in self.player_order.clone() {
             self.tick_client_load(id);
             self.tick_gliding(id);
