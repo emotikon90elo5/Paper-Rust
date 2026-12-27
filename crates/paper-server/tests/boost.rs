@@ -142,7 +142,8 @@ fn modded_clients_get_chunks_over_extra_connections() {
     // A stream that goes takes the player with it: its chunks would never come.
     drop(s1);
     let kicked = modded.find(TIMEOUT, |d: &play::Disconnect| d.reason.to_plain().contains("Paper-RS Boost"));
-    assert!(kicked.is_some(), "the main connection closes");
+    assert!(kicked.is_some(), "the player is told why");
+    assert!(modded.wait_closed(TIMEOUT), "the main connection closes");
     let _ = plain.next_packet(Duration::from_millis(10));
     server.stop();
 }

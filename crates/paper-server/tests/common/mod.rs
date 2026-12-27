@@ -226,20 +226,23 @@ impl Client {
 
     /// Housekeeping every real client performs: answer keep-alives, confirm teleports,
     /// acknowledge chunk batches. Returns whether the packet was consumed.
+    ///
+    /// The server may have closed the connection after sending what is read here; the answers
+    /// then go nowhere, but the rest it sent (such as why it closed) is still there to read.
     fn auto_handle(&mut self, id: i32, frame: &[u8]) -> bool {
         if id == play::KeepAlive::ID {
             let p: play::KeepAlive = decode(frame);
-            self.send(&play::ServerboundKeepAlive { id: p.id });
+            self.try_send(&play::ServerboundKeepAlive { id: p.id });
             return true;
         }
         if id == play::PlayerPosition::ID {
             let p: play::PlayerPosition = decode(frame);
             self.position = (p.x, p.y, p.z);
-            self.send(&play::AcceptTeleportation { teleport_id: p.teleport_id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch });
+            self.try_send(&play::AcceptTeleportation { teleport_id: p.teleport_id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch });
             return false; // tests may also want to see it
         }
         if id == play::ChunkBatchFinished::ID {
-            self.send(&play::ChunkBatchReceived { chunks_per_tick: 20.0 });
+            self.try_send(&play::ChunkBatchReceived { chunks_per_tick: 20.0 });
             return false;
         }
         false
