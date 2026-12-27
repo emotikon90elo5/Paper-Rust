@@ -154,6 +154,8 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "bossbar" -> this.bossbar((Player) sender);
                 case "blockdata" -> this.blockData((Player) sender);
                 case "metas" -> this.metas((Player) sender);
+                case "specialmetas" -> this.specialMetas((Player) sender);
+                case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
                     ((Player) sender).setResourcePack(java.util.UUID.fromString("5d1ac9b3-08a1-4b7e-9a51-4c6a8e44f1c2"), "https://example.com/pack.zip", new byte[20],
@@ -1279,6 +1281,55 @@ final class ApiTests implements Listener, CommandExecutor {
         final ItemMeta axolotlBack = roundTrip.apply(19, axolotl);
         check(failures, axolotlBack instanceof org.bukkit.inventory.meta.AxolotlBucketMeta m && m.hasVariant() && m.getVariant() == org.bukkit.entity.Axolotl.Variant.CYAN, "axolotl bucket " + axolotlBack);
         report(player, "metas", failures);
+    }
+
+    /** Bundle, crossbow, armour trim, block data and spawn egg metas, into hotbar slots 1 to 5. */
+    private void specialMetas(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final PlayerInventory inventory = player.getInventory();
+
+        final ItemStack gem = ItemStack.of(Material.DIAMOND, 5);
+        gem.editMeta(m -> m.displayName(Component.text("Gem")));
+        final ItemStack bundle = ItemStack.of(Material.BUNDLE);
+        bundle.editMeta(org.bukkit.inventory.meta.BundleMeta.class, m -> m.setItems(List.of(gem, ItemStack.of(Material.STICK))));
+        inventory.setItem(1, bundle);
+        check(failures, inventory.getItem(1).getItemMeta() instanceof org.bukkit.inventory.meta.BundleMeta m
+            && m.getItems().equals(List.of(gem, ItemStack.of(Material.STICK))), "bundle " + inventory.getItem(1));
+
+        final ItemStack crossbow = ItemStack.of(Material.CROSSBOW);
+        crossbow.editMeta(org.bukkit.inventory.meta.CrossbowMeta.class, m -> m.addChargedProjectile(ItemStack.of(Material.SPECTRAL_ARROW)));
+        inventory.setItem(2, crossbow);
+        check(failures, inventory.getItem(2).getItemMeta() instanceof org.bukkit.inventory.meta.CrossbowMeta m
+            && m.getChargedProjectiles().equals(List.of(ItemStack.of(Material.SPECTRAL_ARROW))), "crossbow " + inventory.getItem(2));
+
+        final org.bukkit.inventory.meta.trim.ArmorTrim trim = new org.bukkit.inventory.meta.trim.ArmorTrim(
+            org.bukkit.inventory.meta.trim.TrimMaterial.GOLD, org.bukkit.inventory.meta.trim.TrimPattern.WILD);
+        final ItemStack chestplate = ItemStack.of(Material.IRON_CHESTPLATE);
+        chestplate.editMeta(org.bukkit.inventory.meta.ArmorMeta.class, m -> m.setTrim(trim));
+        inventory.setItem(3, chestplate);
+        check(failures, inventory.getItem(3).getItemMeta() instanceof org.bukkit.inventory.meta.ArmorMeta m && trim.equals(m.getTrim()), "trim " + inventory.getItem(3));
+
+        final ItemStack stairs = ItemStack.of(Material.OAK_STAIRS);
+        stairs.editMeta(org.bukkit.inventory.meta.BlockDataMeta.class, m -> m.setBlockData(Bukkit.createBlockData("minecraft:oak_stairs[half=top]")));
+        inventory.setItem(4, stairs);
+
+        final ItemStack egg = ItemStack.of(Material.PIG_SPAWN_EGG);
+        egg.editMeta(org.bukkit.inventory.meta.SpawnEggMeta.class, m -> m.setCustomSpawnedType(org.bukkit.entity.EntityType.COW));
+        inventory.setItem(5, egg);
+        check(failures, inventory.getItem(5).getItemMeta() instanceof org.bukkit.inventory.meta.SpawnEggMeta m
+            && m.getCustomSpawnedType() == org.bukkit.entity.EntityType.COW, "spawn egg " + inventory.getItem(5));
+        report(player, "specialmetas", failures);
+    }
+
+    /** The metas of items the server made, in hotbar slots 1 and 2. */
+    private void gameMetas(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack crossbow = player.getInventory().getItem(1);
+        check(failures, crossbow != null && crossbow.getItemMeta() instanceof org.bukkit.inventory.meta.CrossbowMeta m
+            && m.getChargedProjectiles().equals(List.of(ItemStack.of(Material.ARROW))), "crossbow " + crossbow);
+        final ItemStack egg = player.getInventory().getItem(2);
+        check(failures, egg != null && egg.getItemMeta() instanceof org.bukkit.inventory.meta.SpawnEggMeta m && m.getCustomSpawnedType() == null, "egg " + egg);
+        report(player, "gamemetas", failures);
     }
 
     // --- block data ---------------------------------------------------------------------------

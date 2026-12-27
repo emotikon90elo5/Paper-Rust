@@ -12,8 +12,8 @@ use super::Server;
 use crate::config::GameMode;
 use crate::plugins::events;
 use crate::world::entity::{EntityKind, Vec3};
+use paper_compat::components::{read_templates, write_templates};
 use paper_data::items;
-use paper_protocol::codec::Reader;
 use paper_protocol::types::{ItemStack, Slot};
 use rand::Rng;
 
@@ -27,116 +27,11 @@ fn name_of(stack: &ItemStack) -> &'static str {
     items::get(stack.item as u32).map_or("", |i| i.name)
 }
 
-/// What a crossbow is loaded with (its `charged_projectiles` component). Component values
-/// in it carry no lengths, so only those arrows and rockets carry can be read; anything
-/// else loaded counts as a plain arrow.
+/// What a crossbow is loaded with (its `charged_projectiles` component: item templates).
 pub fn charged_projectiles(stack: &ItemStack) -> Vec<Slot> {
     let Some(ty) = component("minecraft:charged_projectiles") else { return Vec::new() };
     let Some((_, data)) = stack.added.iter().find(|(t, _)| *t == ty) else { return Vec::new() };
-    let mut r = Reader::new(data);
-    let n = r.varint().unwrap_or(0).clamp(0, 64) as usize;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        match decode_projectile(&mut r) {
-            Some(slot) => out.push(slot),
-            None => break,
-        }
-    }
-    let plain = items::id("minecraft:arrow").unwrap_or(0) as i32;
-    while out.len() < n {
-        let mut arrow = ItemStack::new(plain, 1);
-        make_intangible(&mut arrow);
-        out.push(Slot(Some(arrow)));
-    }
-    out
-}
-
-/// One item of a component list (`ItemStack.STREAM_CODEC`).
-fn decode_projectile(r: &mut Reader<'_>) -> Option<Slot> {
-    let count = r.varint().ok()?;
-    if count <= 0 {
-        return Some(Slot::EMPTY);
-    }
-    let item = r.varint().ok()?;
-    let (n_add, n_remove) = (r.varint().ok()?, r.varint().ok()?);
-    let mut stack = ItemStack::new(item, count);
-    for _ in 0..n_add.clamp(0, 256) {
-        let ty = r.varint().ok()?;
-        let name = paper_data::registries::name("minecraft:data_component_type", ty as u32)?;
-        let start = r.peek();
-        skip_component(name, r)?;
-        let used = start.len() - r.remaining();
-        stack.added.push((ty, start[..used].to_vec()));
-    }
-    for _ in 0..n_remove.clamp(0, 256) {
-        stack.removed.push(r.varint().ok()?);
-    }
-    Some(Slot(Some(stack)))
-}
-
-/// Reads past a component value of a kind arrows and rockets carry.
-fn skip_component(name: &str, r: &mut Reader<'_>) -> Option<()> {
-    let varints = |r: &mut Reader<'_>, n: usize| (0..n).try_for_each(|_| r.varint().ok().map(|_| ()));
-    match name {
-        "minecraft:intangible_projectile" => Some(()),
-        "minecraft:custom_name" | "minecraft:item_name" | "minecraft:custom_data" => r.nbt().ok().map(|_| ()),
-        "minecraft:lore" => {
-            let n = r.varint().ok()?.clamp(0, 256);
-            (0..n).try_for_each(|_| r.nbt().ok().map(|_| ()))
-        }
-        "minecraft:damage" | "minecraft:max_damage" | "minecraft:repair_cost" | "minecraft:max_stack_size" | "minecraft:rarity" => varints(r, 1),
-        "minecraft:enchantment_glint_override" => r.bool().ok().map(|_| ()),
-        "minecraft:enchantments" | "minecraft:stored_enchantments" => {
-            let n = r.varint().ok()?.clamp(0, 256) as usize;
-            varints(r, 2 * n)
-        }
-        // `Fireworks`: flight, then explosions (shape, colours, fade colours, trail, twinkle).
-        "minecraft:fireworks" => {
-            r.varint().ok()?;
-            let n = r.varint().ok()?.clamp(0, 256);
-            (0..n).try_for_each(|_| {
-                r.varint().ok()?;
-                for _ in 0..2 {
-                    let colors = r.varint().ok()?.clamp(0, 256);
-                    (0..colors).try_for_each(|_| r.i32().ok().map(|_| ()))?;
-                }
-                r.bool().ok()?;
-                r.bool().ok().map(|_| ())
-            })
-        }
-        // `PotionContents`: potion, colour, custom effects, custom name.
-        "minecraft:potion_contents" => {
-            if r.bool().ok()? {
-                r.varint().ok()?;
-            }
-            if r.bool().ok()? {
-                r.i32().ok()?;
-            }
-            let n = r.varint().ok()?.clamp(0, 256);
-            (0..n).try_for_each(|_| {
-                r.varint().ok()?;
-                skip_effect_details(r)
-            })?;
-            if r.bool().ok()? {
-                r.string(32767).ok()?;
-            }
-            Some(())
-        }
-        _ => None,
-    }
-}
-
-/// `MobEffectInstance.Details`: amplifier, duration, flags, and a hidden effect's details.
-fn skip_effect_details(r: &mut Reader<'_>) -> Option<()> {
-    r.varint().ok()?;
-    r.varint().ok()?;
-    for _ in 0..3 {
-        r.bool().ok()?;
-    }
-    if r.bool().ok()? {
-        skip_effect_details(r)?;
-    }
-    Some(())
+    read_templates(data).unwrap_or_default().into_iter().map(|s| Slot(Some(s))).collect()
 }
 
 /// Loads (or with nothing, empties) a crossbow.
@@ -146,12 +41,8 @@ fn set_charged_projectiles(stack: &mut ItemStack, projectiles: &[Slot]) {
     if projectiles.is_empty() {
         return;
     }
-    let mut data = Vec::new();
-    paper_protocol::codec::Encode::encode(&paper_protocol::codec::VarInt(projectiles.len() as i32), &mut data);
-    for p in projectiles {
-        p.encode_trusted(&mut data);
-    }
-    stack.added.push((ty, data));
+    let stacks: Vec<ItemStack> = projectiles.iter().filter_map(|p| p.0.clone()).collect();
+    stack.added.push((ty, write_templates(&stacks)));
 }
 
 /// Whether a loaded projectile was a free copy (Multishot's extras, or a creative player's):
@@ -163,7 +54,8 @@ fn intangible(slot: &Slot) -> bool {
 fn make_intangible(stack: &mut ItemStack) {
     if let Some(ty) = component("minecraft:intangible_projectile") {
         if !stack.added.iter().any(|(t, _)| *t == ty) {
-            stack.added.push((ty, Vec::new()));
+            // Vanilla sends this unit component as an empty compound.
+            stack.added.push((ty, vec![0x0a, 0x00]));
         }
     }
 }
@@ -364,5 +256,16 @@ mod tests {
         assert!(intangible(&loaded[1]) && !intangible(&loaded[0]));
         set_charged_projectiles(&mut crossbow, &[]);
         assert!(charged_projectiles(&crossbow).is_empty());
+    }
+
+    #[test]
+    fn projectiles_are_item_templates() {
+        // What vanilla 26.3 writes for three arrows: how many, then item, count and patch.
+        let bytes = [0x01, 0xf1, 0x07, 0x03, 0x00, 0x00];
+        let arrows = ItemStack::new(items::id("minecraft:arrow").unwrap() as i32, 3);
+        let mut crossbow = ItemStack::new(items::id(CROSSBOW).unwrap() as i32, 1);
+        set_charged_projectiles(&mut crossbow, &[Slot(Some(arrows.clone()))]);
+        assert_eq!(crossbow.added, [(component("minecraft:charged_projectiles").unwrap(), bytes.to_vec())]);
+        assert_eq!(charged_projectiles(&crossbow), [Slot(Some(arrows))]);
     }
 }

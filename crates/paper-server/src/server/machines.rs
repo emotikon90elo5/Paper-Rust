@@ -576,10 +576,10 @@ impl Server {
                 Some(stack.with_count(stack.count - 1))
             }
             // Spawn eggs hatch in front of the dispenser.
-            egg if egg.ends_with("_spawn_egg") && paper_data::entity_types::by_name(egg.trim_end_matches("_spawn_egg")).is_some() => {
-                let entity = egg.trim_end_matches("_spawn_egg").to_owned();
+            egg if egg.ends_with("_spawn_egg") && super::throwing::spawn_egg_entity(&stack).and_then(paper_data::entity_types::by_name).is_some() => {
+                let entity = super::throwing::spawn_egg_entity(&stack).unwrap_or_default();
                 let at = Vec3::new(front.x as f64 + 0.5, front.y as f64, front.z as f64 + 0.5);
-                if self.spawn_mob(world, &entity, at, super::mobs::SpawnReason::Egg).is_none() {
+                if self.spawn_mob(world, entity, at, super::mobs::SpawnReason::Egg).is_none() {
                     return Some(self.drop_from(world, pos, facing, stack));
                 }
                 self.broadcast_level_event(world, 1000, pos, 0, false);

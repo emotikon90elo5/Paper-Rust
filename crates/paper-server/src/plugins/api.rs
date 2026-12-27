@@ -359,7 +359,7 @@ pub fn item_value(slot: &Slot) -> Value {
                     out.set("book", book.value());
                 }
             }
-            _ => {}
+            _ => super::nested_items::describe(name, data, &mut out),
         }
         raw.push(Value::List(vec![(*ty).into(), Value::Bytes(data.clone())]));
     }
@@ -483,6 +483,7 @@ pub fn slot_from(value: &Value) -> Result<Slot> {
             added.insert(id, book.write());
         }
     }
+    super::nested_items::encode(value, &mut added)?;
     stack.added = added.into_iter().collect();
     if let Some(removed) = value.list("removed") {
         stack.removed.extend(removed.iter().filter_map(Value::as_i32));

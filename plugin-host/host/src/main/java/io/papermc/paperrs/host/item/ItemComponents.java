@@ -49,6 +49,11 @@ public final class ItemComponents {
     public static final String STORED_ENCHANTMENTS = "minecraft:stored_enchantments";
     public static final String DYED_COLOR = "minecraft:dyed_color";
     public static final String WRITTEN_BOOK = "minecraft:written_book_content";
+    public static final String BUNDLE_CONTENTS = "minecraft:bundle_contents";
+    public static final String CHARGED_PROJECTILES = "minecraft:charged_projectiles";
+
+    /** The components holding items, and their field in an item value. */
+    private static final Map<String, String> NESTED = Map.of(BUNDLE_CONTENTS, "bundle", CHARGED_PROJECTILES, "projectiles");
 
     /**
      * A written book's content, with the pages as JSON text: the server encodes text
@@ -67,6 +72,11 @@ public final class ItemComponents {
     private @Nullable String itemName;
     private @Nullable List<String> lore;
     private @Nullable WrittenBook book;
+    /**
+     * The items of the components holding items, by type: read by the server (their encoding
+     * has no lengths), or set here (and then encoded by the server). The stacks are never changed.
+     */
+    private final Map<String, List<HostItemStack>> nested = new LinkedHashMap<>();
     /** Default components removed from the stack. */
     private final TreeSet<Integer> removed = new TreeSet<>();
 
@@ -80,6 +90,7 @@ public final class ItemComponents {
         out.itemName = this.itemName;
         out.lore = this.lore == null ? null : new ArrayList<>(this.lore);
         out.book = this.book;
+        out.nested.putAll(this.nested);
         out.removed.addAll(this.removed);
         return out;
     }
@@ -133,6 +144,11 @@ public final class ItemComponents {
             out.book = new WrittenBook(Values.str(b, "title", ""), Values.str(b, "author", ""), Values.i32(b, "generation", 0), pages,
                 Values.bool(b, "resolved", false));
         }
+        NESTED.forEach((type, field) -> {
+            if (value.get(field) instanceof List<?> items) {
+                out.nested.put(type, items.stream().map(HostItemStack::fromValue).toList());
+            }
+        });
         for (Object id : Values.list(value.get("removed"))) {
             out.removed.add(((Number) id).intValue());
         }
@@ -159,6 +175,13 @@ public final class ItemComponents {
             out.put("book", Values.of("title", this.book.title(), "author", this.book.author(), "generation", this.book.generation(),
                 "pages", new ArrayList<Object>(this.book.pages()), "resolved", this.book.resolved()));
         }
+        this.nested.forEach((type, items) -> {
+            final List<Object> values = new ArrayList<>();
+            for (HostItemStack item : items) {
+                values.add(HostItemStack.toValue(item));
+            }
+            out.put(NESTED.get(type), values);
+        });
         if (!this.removed.isEmpty()) {
             final List<Object> removed = new ArrayList<>();
             for (int id : this.removed) {
@@ -169,7 +192,7 @@ public final class ItemComponents {
     }
 
     public boolean isEmpty() {
-        return this.raw.isEmpty() && this.name == null && this.itemName == null && this.lore == null && this.book == null && this.removed.isEmpty();
+        return this.raw.isEmpty() && this.name == null && this.itemName == null && this.lore == null && this.book == null && this.nested.isEmpty() && this.removed.isEmpty();
     }
 
     /** The type names of added components. */
@@ -190,6 +213,7 @@ public final class ItemComponents {
         if (this.book != null) {
             out.add(WRITTEN_BOOK);
         }
+        out.addAll(this.nested.keySet());
         return out;
     }
 
@@ -209,7 +233,7 @@ public final class ItemComponents {
             case ITEM_NAME -> this.itemName != null || this.raw.containsKey(typeId(type));
             case LORE -> this.lore != null || this.raw.containsKey(typeId(type));
             case WRITTEN_BOOK -> this.book != null || this.raw.containsKey(typeId(type));
-            default -> this.raw.containsKey(typeId(type));
+            default -> this.nested.containsKey(type) || this.raw.containsKey(typeId(type));
         };
     }
 
@@ -256,8 +280,31 @@ public final class ItemComponents {
             case ITEM_NAME -> this.itemName = null;
             case LORE -> this.lore = null;
             case WRITTEN_BOOK -> this.book = null;
-            default -> {
-            }
+            default -> this.nested.remove(type);
+        }
+    }
+
+    // --- items in items -----------------------------------------------------------------------
+
+    /** Copies of the items in a component holding items (none if the stack does not set it). */
+    public List<HostItemStack> nestedItems(final String type) {
+        final List<HostItemStack> items = this.nested.get(type);
+        if (items != null) {
+            return items.stream().map(HostItemStack::clone).toList();
+        }
+        final byte[] bytes = this.raw(type);
+        if (bytes != null && !(bytes.length == 1 && bytes[0] == 0)) {
+            throw io.papermc.paperrs.host.Unsupported.feature("Reading the items of this " + type + " (the server cannot decode them)");
+        }
+        return List.of();
+    }
+
+    /** Sets the items of a component holding items (none unsets it). */
+    public void setNestedItems(final String type, final List<HostItemStack> items) {
+        this.unset(type);
+        if (!items.isEmpty()) {
+            this.nested.put(type, items.stream().map(HostItemStack::clone).toList());
+            this.removed.remove(typeId(type));
         }
     }
 
@@ -583,6 +630,10 @@ public final class ItemComponents {
             out.put(WRITTEN_BOOK, List.of(this.book.title(), this.book.author(), this.book.generation(), pages, this.book.resolved()));
             text.add(typeId(WRITTEN_BOOK));
         }
+        this.nested.forEach((type, items) -> {
+            out.put(type, items);
+            text.add(typeId(type));
+        });
         this.raw.forEach((id, bytes) -> {
             if (!text.contains(id)) {
                 out.put(id, java.nio.ByteBuffer.wrap(bytes));
@@ -691,6 +742,11 @@ public final class ItemComponents {
                 case 12 -> this.pos += 8 * this.int32();
                 default -> throw new IllegalStateException("bad NBT tag type " + type);
             }
+        }
+
+        /** How many bytes have been read. */
+        public int position() {
+            return this.pos;
         }
 
         public boolean atEnd() {

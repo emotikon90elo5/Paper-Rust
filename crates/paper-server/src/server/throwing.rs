@@ -38,6 +38,19 @@ fn item_name(stack: &ItemStack) -> &'static str {
     items::get(stack.item as u32).map_or("", |i| i.name)
 }
 
+/// What a spawn egg hatches (`SpawnEggItem.getType`): the type its `entity_data` component
+/// names (set by plugins and commands), else the one in the egg's own name. `None` for
+/// other items.
+pub(super) fn spawn_egg_entity(stack: &ItemStack) -> Option<&'static str> {
+    let own = item_name(stack).strip_suffix("_spawn_egg")?;
+    let ty = paper_data::registries::id("minecraft:data_component_type", "minecraft:entity_data").map(|t| t as i32);
+    let set = stack.added.iter().find(|(t, _)| Some(*t) == ty).and_then(|(_, data)| {
+        let id = paper_protocol::codec::Reader::new(data).varint().ok()?;
+        paper_data::registries::name("minecraft:entity_type", id as u32)
+    });
+    Some(set.unwrap_or(own))
+}
+
 impl Server {
     /// A player throws the held item (`ThrowableItem.use`).
     pub(super) fn throw_held(&mut self, player: i32, hand: i32) -> bool {
@@ -595,7 +608,7 @@ impl Server {
         let Some(p) = self.players.get(&player) else { return false };
         let slot = if hand == 1 { OFFHAND_SLOT } else { HOTBAR_START + p.held_slot as usize };
         let Some(stack) = p.inventory[slot].0.clone() else { return false };
-        let Some(entity) = item_name(&stack).strip_suffix("_spawn_egg") else { return false };
+        let Some(entity) = spawn_egg_entity(&stack) else { return false };
         if entity_types::by_name(entity).is_none() || !matches!(p.game_mode, GameMode::Survival | GameMode::Creative) {
             return false;
         }
@@ -630,7 +643,7 @@ impl Server {
         let hand = use_on.hand.0;
         let slot = if hand == 1 { OFFHAND_SLOT } else { HOTBAR_START + p.held_slot as usize };
         let Some(stack) = p.inventory[slot].0.clone() else { return false };
-        let Some(entity) = item_name(&stack).strip_suffix("_spawn_egg") else { return false };
+        let Some(entity) = spawn_egg_entity(&stack) else { return false };
         if entity_types::by_name(entity).is_none() || !matches!(p.game_mode, GameMode::Survival | GameMode::Creative) {
             return false;
         }
@@ -710,4 +723,21 @@ fn entry_face(from: Vec3, dir: Vec3, block: BlockPos) -> usize {
         }
     }
     best.1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spawn_egg_hatches_what_its_entity_data_names() {
+        let egg = |name: &str| ItemStack::new(items::id(name).unwrap() as i32, 1);
+        let mut pig = egg("minecraft:pig_spawn_egg");
+        assert_eq!(spawn_egg_entity(&pig), Some("minecraft:pig"));
+        // Vanilla 26.3's bytes for `{id: "minecraft:zombie"}`: the type and an empty compound.
+        let ty = paper_data::registries::id("minecraft:data_component_type", "minecraft:entity_data").unwrap() as i32;
+        pig.added.push((ty, vec![0x9a, 0x01, 0x0a, 0x00]));
+        assert_eq!(spawn_egg_entity(&pig), Some("minecraft:zombie"));
+        assert_eq!(spawn_egg_entity(&egg("minecraft:egg")), None);
+    }
 }

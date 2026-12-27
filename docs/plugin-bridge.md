@@ -164,7 +164,10 @@ as JSON: `name` (custom name), `item_name`, `lore` (a list), and `book` for a wr
 content (`title`, `author`, `generation`, `pages` as JSON, `resolved`). When the host sends a
 stack back, these replace the raw bytes of the same component unless they encode the same
 text, so a stack that went through the host unchanged keeps its exact bytes and still stacks
-with its twins. The host decodes the other components it understands from the bytes
+with its twins. The items inside items come as item stacks of their own, `bundle` for a
+bundle's contents and `projectiles` for what a crossbow is loaded with, since their encoding
+has no lengths for the host to split it by; given by the host, they are encoded unless the
+component's bytes hold the same items. The host decodes the other components it understands from the bytes
 (enchantments, damage, unbreakable, custom model data, tooltip display, custom data and the
 persistent data container in it, profiles, potion contents, fireworks, banner patterns, block
 states, writable book pages, ...; see `MetaCodecs`) and passes unknown ones through untouched.
