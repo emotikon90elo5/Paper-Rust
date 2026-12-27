@@ -1633,6 +1633,16 @@ impl WorldStorage {
         read_gzip_nbt(&self.player_path(uuid))
     }
 
+    /// Copies a player's file that could not be read to a name of its own, before the player's
+    /// next save writes over it. Returns the copy.
+    pub fn keep_unreadable_player(&self, uuid: uuid::Uuid) -> Result<PathBuf> {
+        let path = self.player_path(uuid);
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let copy = path.with_extension(format!("dat_unreadable_{time}"));
+        std::fs::copy(&path, &copy).with_context(|| format!("copying {}", path.display()))?;
+        Ok(copy)
+    }
+
     /// Queues a player's data for writing.
     pub fn save_player(self: &Arc<Self>, uuid: uuid::Uuid, data: Compound) {
         let data = Arc::new(data);
@@ -1988,6 +1998,23 @@ mod tests {
         for x in 2..6 {
             assert_eq!(region.read(ChunkPos::new(x, 0)).unwrap().unwrap(), noise(10_000, x as u64));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn player_files_that_cannot_be_read_are_copied() {
+        let dir = temp_dir("player-unreadable");
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        let player = uuid::Uuid::from_u128(7);
+        std::fs::create_dir_all(dir.join("playerdata")).unwrap();
+        std::fs::write(storage.player_path(player), b"not gzip").unwrap();
+        assert!(storage.read_player(player).is_err());
+        let copy = storage.keep_unreadable_player(player).unwrap();
+        storage.save_player(player, Compound::new().with("Score", Tag::Int(1)));
+        assert!(io.flush());
+        assert_eq!(std::fs::read(copy).unwrap(), b"not gzip");
+        assert!(storage.read_player(player).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

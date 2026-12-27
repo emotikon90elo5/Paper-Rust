@@ -373,14 +373,20 @@ impl Server {
     /// Reads a player's saved data, if the server saves worlds and the player was here before.
     pub fn load_player_data(&self, uuid: uuid::Uuid) -> Option<SavedPlayer> {
         let storage = self.worlds.first()?.storage.as_ref()?;
-        match storage.read_player(uuid) {
-            Ok(Some(nbt)) => self.player_from_nbt(&nbt),
-            Ok(None) => None,
-            Err(e) => {
-                log::error!("Could not read the player data of {uuid}: {e:#}");
-                None
-            }
+        let problem = match storage.read_player(uuid) {
+            Ok(Some(nbt)) => match self.player_from_nbt(&nbt) {
+                Some(saved) => return Some(saved),
+                None => "it has no valid position".to_owned(),
+            },
+            Ok(None) => return None,
+            Err(e) => format!("{e:#}"),
+        };
+        // The player starts anew, and the next save writes over the file.
+        match storage.keep_unreadable_player(uuid) {
+            Ok(copy) => log::error!("Could not read the player data of {uuid}: {problem}. The player starts anew; the file is kept as {}", copy.display()),
+            Err(e) => log::error!("Could not read the player data of {uuid}: {problem}. The player starts anew, and the file could not be kept: {e:#}"),
         }
+        None
     }
 
     /// A saved place (a respawn point, a death location): the world by our name for it, else
