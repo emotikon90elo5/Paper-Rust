@@ -1,7 +1,7 @@
 //! Players entering and leaving the server.
 
 use super::player::{ChunkView, KeepAlive, Location, Player, INVENTORY_SLOTS};
-use super::{JoinRequest, Server};
+use super::{JoinRequest, Kicked, Server};
 use crate::config::GameMode;
 use paper_protocol::codec::{ByteArray, VarInt};
 use paper_protocol::packets::play;
@@ -15,9 +15,13 @@ impl Server {
     pub(super) fn handle_join(&mut self, request: JoinRequest) {
         let JoinRequest { entity_id, profile, settings, brand, virtual_host, conn } = request;
 
-        // A second login with the same identity replaces the first, as in vanilla.
+        // A second login with the same identity replaces the first, as in vanilla. Plugins hear
+        // of it, but cannot keep the first: there would be two of the player.
         if let Some(existing) = self.by_uuid.get(&profile.uuid).copied() {
-            self.kick(existing, &Component::translatable("multiplayer.disconnect.duplicate_login", vec![]), "DUPLICATE_LOGIN");
+            let reason = Component::translatable("multiplayer.disconnect.duplicate_login", vec![]);
+            let leave = self.leave_message(existing);
+            let (reason, leave) = crate::plugins::events::on_kick(self, existing, &reason, &leave, "DUPLICATE_LOGIN").unwrap_or((reason, leave));
+            self.kick_out(existing, &reason, leave);
         }
 
         // Returning players continue where they left off.
@@ -315,13 +319,43 @@ impl Server {
     /// Kicks a player, unless plugins stop it (`PlayerKickEvent`, with `cause` as Paper names
     /// it), which may also change the reason and the leave message others see.
     pub fn kick(&mut self, entity_id: i32, reason: &Component, cause: &str) {
-        let Some(player) = self.players.get(&entity_id) else { return };
-        let leave = Component::translatable("multiplayer.player.left", vec![Component::text(player.name().to_owned())]).color("yellow");
+        if !self.players.contains_key(&entity_id) || self.kicked.iter().any(|k| k.entity_id == entity_id) {
+            return;
+        }
+        let leave = self.leave_message(entity_id);
         let Some((reason, leave)) = crate::plugins::events::on_kick(self, entity_id, reason, &leave, cause) else { return };
+        self.kick_out(entity_id, &reason, leave);
+    }
+
+    /// The message others see when a player leaves, before plugins change it.
+    fn leave_message(&self, entity_id: i32) -> Component {
+        let name = self.players.get(&entity_id).map_or("", |p| p.name());
+        Component::translatable("multiplayer.player.left", vec![Component::text(name)]).color("yellow")
+    }
+
+    /// Disconnects a player and removes them: at once, or if a plugin is running, once the
+    /// work it runs for is done ([`Self::finish_kicks`]). Whatever fired the event a plugin
+    /// kicks a player from still counts on the player being there, and in Paper the player
+    /// leaves after it, too (`Connection.handleDisconnection` runs as a task of its own).
+    fn kick_out(&mut self, entity_id: i32, reason: &Component, leave: Component) {
         let Some(player) = self.players.get(&entity_id) else { return };
-        player.conn.disconnect(&reason);
-        let plain = reason.to_plain();
-        self.remove_player_leaving(entity_id, &plain, Some(leave));
+        player.conn.disconnect(reason);
+        if self.plugin_depth > 0 {
+            self.kicked.push(Kicked { entity_id, reason: reason.to_plain(), leave });
+        } else {
+            self.remove_player_leaving(entity_id, &reason.to_plain(), Some(leave));
+        }
+    }
+
+    /// Removes the players kicked while plugins ran. Called between tasks and between the
+    /// parts of a tick, where nothing holds on to a player.
+    pub(super) fn finish_kicks(&mut self) {
+        // (Quit listeners may kick more.)
+        while !self.kicked.is_empty() {
+            for k in std::mem::take(&mut self.kicked) {
+                self.remove_player_leaving(k.entity_id, &k.reason, Some(k.leave));
+            }
+        }
     }
 
     /// Removes a player from the game and tells everyone else. Idempotent.
@@ -338,11 +372,11 @@ impl Server {
             return;
         }
         player.leaving = true;
-        let (uuid, name) = (player.uuid(), player.name().to_owned());
+        let uuid = player.uuid();
         // Vanilla counts the leave before the quit event (`PlayerList.remove`).
         self.award_stat(entity_id, super::stats::CUSTOM, "minecraft:leave_game", 1);
         // PlayerQuitEvent fires while the player is still in the game, as in Paper.
-        let message = leave.unwrap_or_else(|| Component::translatable("multiplayer.player.left", vec![Component::text(name)]).color("yellow"));
+        let message = leave.unwrap_or_else(|| self.leave_message(entity_id));
         let message = crate::plugins::events::on_quit(self, uuid, reason, message);
         if let Some(player) = self.players.get(&entity_id) {
             self.save_player_data(player);
