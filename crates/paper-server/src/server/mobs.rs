@@ -9,7 +9,7 @@
 use super::survival::{self, category, Damage, Fluid};
 use super::Server;
 use crate::config::{Difficulty, GameMode};
-use crate::world::chunk::ChunkPos;
+use crate::world::chunk::{Chunk, ChunkPos};
 use crate::world::entity::{collides, friction_below, Aabb, Entity, EntityKind, LivingState, Mob, MobBrain, Vec3};
 use crate::world::World;
 use bytes::Bytes;
@@ -1367,65 +1367,72 @@ impl Server {
             if !self.worlds[world].rules.bool("spawn_mobs") {
                 continue;
             }
-            // Chunks within eight chunks of a player that are loaded and lit, in random order
-            // (`ServerChunkCache.tickChunks` shuffles them).
-            let mut seen: std::collections::HashSet<ChunkPos> = std::collections::HashSet::new();
-            let mut chunks: Vec<ChunkPos> = Vec::new();
-            for p in self.players.values().filter(|p| p.world == world && p.game_mode != GameMode::Spectator) {
-                let c = p.loc.chunk();
-                for dz in -8..=8 {
-                    for dx in -8..=8 {
-                        let pos = ChunkPos::new(c.x + dx, c.z + dz);
-                        if self.worlds[world].is_ready(pos) && seen.insert(pos) {
-                            chunks.push(pos);
-                        }
-                    }
-                }
-            }
-            if chunks.is_empty() {
+            // Where the players are, for the distance checks of every try (looked up once).
+            let players: Vec<Vec3> = self.players.values().filter(|p| p.world == world && p.game_mode != GameMode::Spectator).map(|p| Vec3::new(p.loc.x, p.loc.y, p.loc.z)).collect();
+            if players.is_empty() {
                 continue;
             }
-            rand::seq::SliceRandom::shuffle(chunks.as_mut_slice(), &mut rand::thread_rng());
             // Mob counts per category against the caps scaled by the spawnable area.
-            let mut counts: HashMap<&str, i32> = HashMap::new();
+            let mut counts = [0; CATEGORIES.len()];
             for e in self.worlds[world].entities.values() {
                 if e.mob().is_some() && e.is_alive() {
-                    *counts.entry(category_key(&e.info.category)).or_default() += 1;
+                    if let Some(i) = CATEGORIES.iter().position(|(category, ..)| *category == e.info.category) {
+                        counts[i] += 1;
+                    }
                 }
             }
             let spawn_monsters = self.worlds[world].rules.bool("spawn_monsters") && self.difficulty != Difficulty::Peaceful;
             let friendly_tick = self.worlds[world].age % 400 == 0;
-            // Where the players are, for the distance checks of every try (looked up once).
-            let players: Vec<Vec3> = self.players.values().filter(|p| p.world == world && p.game_mode != GameMode::Spectator).map(|p| Vec3::new(p.loc.x, p.loc.y, p.loc.z)).collect();
-            let mut rng = rand::thread_rng();
-            for (category, key, cap, persistent) in CATEGORIES {
-                if category == "MONSTER" && !spawn_monsters || persistent && !friendly_tick {
-                    continue;
-                }
-                let cap = cap * chunks.len() as i32 / 289;
-                if counts.get(category).copied().unwrap_or(0) >= cap {
-                    continue;
-                }
-                // Monsters are tried in half of the chunks.
-                let tried: Vec<ChunkPos> = chunks.iter().copied().filter(|_| category != "MONSTER" || rng.gen_range(0..2) != 0).collect();
-                // Where they could spawn in each chunk: the search only reads the world, so the
-                // chunks are searched in parallel on the tick pool. Spawning is then done here,
-                // chunk by chunk in order, until the cap is reached. (The spots are all found
-                // before any of these mobs spawn; spawning one does not change where the others
-                // fit, as only blocks are in the way.)
-                let found: Vec<Vec<SpawnSpot>> = {
-                    let this = &*self;
-                    this.tick_pool.install(|| {
-                        use rayon::prelude::*;
-                        tried.par_iter().map(|&chunk| this.find_spawns(world, chunk, category, key, &players)).collect()
-                    })
-                };
-                for spots in found.into_iter().filter(|s| !s.is_empty()) {
-                    let spawned = self.spawn_found(world, spots);
-                    *counts.entry(category).or_default() += spawned;
-                    if counts[category] >= cap {
-                        break;
+            let w = &self.worlds[world];
+            let mut chunks: Vec<(ChunkPos, &Chunk)> = chunks_near(&players).into_iter().filter_map(|pos| Some((pos, w.chunks.get(&pos).filter(|c| c.lit)?))).collect();
+            let cap = |i: usize| CATEGORIES[i].2 * chunks.len() as i32 / 289;
+            let open: Vec<(usize, i32)> = (0..CATEGORIES.len())
+                .filter(|&i| {
+                    let (category, _, _, persistent) = CATEGORIES[i];
+                    (category != "MONSTER" || spawn_monsters) && (!persistent || friendly_tick) && counts[i] < cap(i)
+                })
+                .map(|i| (i, cap(i)))
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            // In random order (`ServerChunkCache.tickChunks` shuffles them).
+            rand::seq::SliceRandom::shuffle(chunks.as_mut_slice(), &mut rand::thread_rng());
+            // Where mobs could spawn in each chunk: the search only reads the world, so many
+            // chunks are searched in parallel on the tick pool, all categories in one go.
+            // Spawning is then done here, category by category and chunk by chunk in order,
+            // until the cap is reached. (The spots are all found before any of these mobs
+            // spawn; spawning one does not change where the others fit, as only blocks are in
+            // the way.)
+            let search = |chunks: &[(ChunkPos, &Chunk)]| {
+                let mut found = Vec::new();
+                let mut rng = rand::thread_rng();
+                for &(pos, chunk) in chunks {
+                    for &(i, _) in &open {
+                        let (category, key, ..) = CATEGORIES[i];
+                        // Monsters are tried in half of the chunks.
+                        if category == "MONSTER" && rng.gen_range(0..2) == 0 {
+                            continue;
+                        }
+                        let spots = self.find_spawns(world, pos, chunk, category, key, &players, &mut rng);
+                        if !spots.is_empty() {
+                            found.push((i, spots));
+                        }
                     }
+                }
+                found
+            };
+            let mut found: Vec<(usize, Vec<SpawnSpot>)> = {
+                use rayon::prelude::*;
+                let found: Vec<Vec<_>> = self.tick_pool.install(|| chunks.par_chunks(64).map(search).collect());
+                found.into_iter().flatten().collect()
+            };
+            // (A stable sort: the chunks of a category stay in their order.)
+            found.sort_by_key(|(i, _)| *i);
+            for (i, spots) in found {
+                let (_, cap) = open.iter().find(|(open, _)| *open == i).expect("only open categories are searched");
+                if counts[i] < *cap {
+                    counts[i] += self.spawn_found(world, spots);
                 }
             }
         }
@@ -1460,18 +1467,17 @@ impl Server {
     /// Where mobs of a category could spawn in a chunk now (`spawnCategoryForChunk`, short of
     /// spawning them): up to three groups from a random spot, each trying as many places as
     /// the group is big; the places that pass every check, in order. Only reads the world.
-    fn find_spawns(&self, world: usize, chunk: ChunkPos, category: &str, key: &str, players: &[Vec3]) -> Vec<SpawnSpot> {
+    fn find_spawns(&self, world: usize, chunk: ChunkPos, column: &Chunk, category: &str, key: &str, players: &[Vec3], rng: &mut rand::rngs::ThreadRng) -> Vec<SpawnSpot> {
         let mut out = Vec::new();
-        let mut rng = rand::thread_rng();
         let w = &self.worlds[world];
         let spawn_center = Vec3::new(w.spawn.x as f64 + 0.5, w.spawn.y as f64 + 0.5, w.spawn.z as f64 + 0.5);
         let (x0, z0) = (chunk.x * 16 + rng.gen_range(0..16), chunk.z * 16 + rng.gen_range(0..16));
-        let Some(top) = w.chunks.get(&chunk).map(|c| c.min_y + c.world_surface[(((z0 & 15) << 4) | (x0 & 15)) as usize] as i32 + 1) else { return out };
+        let top = column.min_y + column.world_surface[(((z0 & 15) << 4) | (x0 & 15)) as usize] as i32 + 1;
         let y = rng.gen_range(w.min_y..=top.max(w.min_y));
         if y < w.min_y + 1 {
             return out;
         }
-        if w.block_at(x0, y, z0).is_none_or(|s| paper_data::physics::flags(s) & paper_data::physics::SOLID_BLOCK != 0) {
+        if paper_data::physics::flags(column.get_block((x0 & 15) as usize, y, (z0 & 15) as usize)) & paper_data::physics::SOLID_BLOCK != 0 {
             return out;
         }
         // Mobs of most categories only spawn where they would not despawn at once
@@ -1481,6 +1487,12 @@ impl Server {
             "WATER_AMBIENT" => 64.0 * 64.0,
             _ => 128.0 * 128.0,
         };
+        let nearest_player = |at: Vec3| players.iter().map(|p| p.distance_squared(at)).fold(f64::MAX, f64::min);
+        // A group's first mob is tried within four steps of up to five blocks each way: none
+        // comes near enough to a player when the start is further out than that.
+        if nearest_player(Vec3::new(x0 as f64 + 0.5, y as f64, z0 as f64 + 0.5)).sqrt() > far.sqrt() + 20.0 * std::f64::consts::SQRT_2 + 0.1 {
+            return out;
+        }
         for _ in 0..3 {
             let (mut x, mut z) = (x0, z0);
             let mut pack = (rng.gen::<f32>() * 4.0).ceil() as i32;
@@ -1491,7 +1503,7 @@ impl Server {
                 x += rng.gen_range(0..6) - rng.gen_range(0..6);
                 z += rng.gen_range(0..6) - rng.gen_range(0..6);
                 let at = Vec3::new(x as f64 + 0.5, y as f64, z as f64 + 0.5);
-                let nearest = players.iter().map(|p| p.distance_squared(at)).fold(f64::MAX, f64::min);
+                let nearest = nearest_player(at);
                 // Not too close to a player, not so far that it would despawn at once, and not
                 // within 24 blocks of the world spawn (`isRightDistanceToPlayerAndSpawnPoint`).
                 if nearest <= 576.0 || nearest > far || spawn_center.distance_squared(at) < 576.0 {
@@ -1499,7 +1511,7 @@ impl Server {
                 }
                 if chosen.is_none() {
                     // What spawns here (`getRandomSpawnMobAt`), structures included.
-                    chosen = self.pick_spawner(world, x, y, z, key, &mut rng);
+                    chosen = self.pick_spawner(world, x, y, z, key, rng);
                     let Some(c) = &chosen else { break };
                     pack = c.min + rng.gen_range(0..=(c.max - c.min).max(0));
                 }
@@ -1748,6 +1760,27 @@ impl Server {
     }
 }
 
+/// The chunks within eight chunks of a player (`DistanceManager.getNaturalSpawnChunkCount`),
+/// each once: row by row, where the squares around the players overlap.
+fn chunks_near(players: &[Vec3]) -> Vec<ChunkPos> {
+    const RANGE: i32 = 8;
+    let mut centers: Vec<(i32, i32)> = players.iter().map(|p| ((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)).collect();
+    centers.sort_unstable();
+    centers.dedup();
+    let mut rows: Vec<i32> = centers.iter().flat_map(|&(_, z)| z - RANGE..=z + RANGE).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let mut out = Vec::new();
+    for z in rows {
+        let mut next = i32::MIN;
+        for &(x, _) in centers.iter().filter(|(_, cz)| (cz - z).abs() <= RANGE) {
+            out.extend((next.max(x - RANGE)..=x + RANGE).map(|x| ChunkPos::new(x, z)));
+            next = x + RANGE + 1;
+        }
+    }
+    out
+}
+
 /// Whether a block is in a block tag.
 fn block_in_tag(state: u32, tag: &str) -> bool {
     paper_data::synced::tag("minecraft:block", tag).is_some_and(|ids| ids.contains(&(blocks::block_id_of_state(state) as i32)))
@@ -1873,19 +1906,6 @@ pub fn is_slime_chunk(seed: i64, cx: i32, cz: i32) -> bool {
         .wrapping_add(cz.wrapping_mul(389_711) as i64)
         ^ 987_234_911;
     paper_worldgen::random::LegacyRandom::new(seed).next_bounded(10) == 0
-}
-
-fn category_key(category: &str) -> &'static str {
-    match category {
-        "MONSTER" => "MONSTER",
-        "CREATURE" => "CREATURE",
-        "AMBIENT" => "AMBIENT",
-        "AXOLOTLS" => "AXOLOTLS",
-        "UNDERGROUND_WATER_CREATURE" => "UNDERGROUND_WATER_CREATURE",
-        "WATER_AMBIENT" => "WATER_AMBIENT",
-        "WATER_CREATURE" => "WATER_CREATURE",
-        _ => "MISC",
-    }
 }
 
 /// What came of a mob's move for the server to see to: the block it came down on after a
@@ -2084,5 +2104,27 @@ mod tests {
         assert_eq!(behavior("minecraft:cow", "CREATURE"), Behavior::Animal);
         assert_eq!(behavior("minecraft:skeleton", "MONSTER"), Behavior::Archer);
         assert_eq!(behavior("minecraft:cod", "WATER_AMBIENT"), Behavior::Swimmer);
+    }
+
+    /// The chunks near players, each once, whether the players stand together, apart, in a
+    /// row or where their squares just touch.
+    #[test]
+    fn chunks_near_players_are_each_listed_once() {
+        let at = |x: i32, z: i32| Vec3::new(x as f64 * 16.0 + 3.5, 64.0, z as f64 * 16.0 + 12.5);
+        let mut rng = rand::thread_rng();
+        let mut groups = vec![vec![], vec![at(0, 0)], vec![at(-1, -1), at(-1, -1)], vec![at(0, 0), at(17, 0), at(0, 17), at(16, 16)], vec![at(3, -4), at(4, -5), at(-300, 200)]];
+        groups.extend((0..50).map(|i| (0..i).map(|_| at(rng.gen_range(-40..40), rng.gen_range(-40..40))).collect()));
+        for players in groups {
+            let mut expected: Vec<ChunkPos> = players
+                .iter()
+                .map(|p| ChunkPos::of_block(p.x.floor() as i32, p.z.floor() as i32))
+                .flat_map(|c| (-8..=8).flat_map(move |dx| (-8..=8).map(move |dz| ChunkPos::new(c.x + dx, c.z + dz))))
+                .collect();
+            expected.sort_unstable();
+            expected.dedup();
+            let mut chunks = chunks_near(&players);
+            chunks.sort_unstable();
+            assert_eq!(chunks, expected);
+        }
     }
 }
