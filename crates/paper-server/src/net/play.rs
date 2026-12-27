@@ -1,11 +1,11 @@
 //! The play state of a connection: a reader task and a writer task per player.
 
 use super::connection::{Connection, LoginResult};
-use super::{Outbound, PlayerConn, Shared};
+use super::{write_all_within, Link, Outbound, PlayerConn, Shared, CLOSE_GRACE};
 use crate::server::{JoinRequest, MainTask};
 use paper_protocol::frame::{FrameDecoder, FrameEncoder};
 use paper_protocol::packets::play::Serverbound;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,11 +25,11 @@ pub(super) async fn run(conn: Connection, login: LoginResult, shared: Arc<Shared
     // The reader's answers to the client go through the writer; a weak sender does not keep
     // the writer alive once the main thread drops the connection.
     let answers = tx.downgrade();
-    let queued = Arc::new(AtomicUsize::new(0));
+    let link = Arc::new(Link::default());
     let entity_id = shared.next_entity_id.fetch_add(1, Ordering::Relaxed);
     // A broken extra connection (Paper-RS Boost) closes this one too.
     if let Some(streams) = &login.boost {
-        streams.set_kick(tx.downgrade());
+        streams.set_main(tx.downgrade(), link.clone());
     }
     let request = JoinRequest {
         entity_id,
@@ -37,7 +37,7 @@ pub(super) async fn run(conn: Connection, login: LoginResult, shared: Arc<Shared
         settings: login.settings,
         brand: login.brand,
         virtual_host: login.virtual_host,
-        conn: PlayerConn::new(tx, addr, queued.clone(), shared.outgoing.clone(), login.boost),
+        conn: PlayerConn::new(tx, addr, link.clone(), shared.outgoing.clone(), login.boost),
         let_in: login.let_in,
     };
     if shared.to_main.send(MainTask::Join(Box::new(request))).is_err() {
@@ -53,12 +53,27 @@ pub(super) async fn run(conn: Connection, login: LoginResult, shared: Arc<Shared
     let (read_half, write_half) = stream.into_split();
     let closed = Arc::new(Notify::new());
     let translation = translator.clone().map(|t| Translation { translator: t, entity_id, shared: shared.clone() });
-    let writer = tokio::spawn(write_loop(write_half, enc, rx, out, queued, closed.clone(), translation));
+    // A client that sends nothing for this long, or takes nothing it is sent, is gone.
     let read_timeout = Duration::from_secs(shared.config.paper.network.read_timeout_seconds.max(1));
-    let reason = read_loop(read_half, dec, entity_id, &shared, read_timeout, closed, translator.map(|t| (t, answers))).await;
-    let _ = shared.to_main.send(MainTask::Disconnected { entity_id, reason });
-    // The writer ends when the main thread drops the player's connection handle.
-    let _ = tokio::time::timeout(Duration::from_secs(10), writer).await;
+    let mut writer = tokio::spawn(write_loop(write_half, enc, rx, out, link.clone(), closed.clone(), translation, read_timeout));
+    let mut reader = std::pin::pin!(read_loop(read_half, dec, entity_id, &shared, read_timeout, closed, translator.map(|t| (t, answers))));
+    let reason = tokio::select! {
+        reason = &mut reader => Some(reason),
+        _ = link.closing.notified() => None,
+    };
+    let closing = reason.is_none();
+    let _ = shared.to_main.send(MainTask::Disconnected { entity_id, reason: reason.unwrap_or_else(|| "Disconnected".to_owned()) });
+    let deadline = tokio::time::Instant::now() + CLOSE_GRACE;
+    if closing {
+        // Reading goes on until the writer is done: a socket closed with input unread resets
+        // the connection, and the client might not see why it was closed.
+        let _ = tokio::time::timeout_at(deadline, reader).await;
+    }
+    // The writer ends once it has written what is left, or when the main thread drops the
+    // player's connection handle; with a client that does not read, it never would.
+    if tokio::time::timeout_at(deadline, &mut writer).await.is_err() {
+        writer.abort();
+    }
 }
 
 /// Decodes inbound packets and forwards them to the main thread. Returns why it stopped.
@@ -165,21 +180,24 @@ impl Translation {
     }
 }
 
-/// Frames and writes everything queued for the player, batching whatever is available.
+/// Frames and writes everything queued for the player, batching whatever is available, until
+/// the client takes nothing for `stall`.
+#[allow(clippy::too_many_arguments)]
 async fn write_loop(
     mut write_half: OwnedWriteHalf,
     mut enc: FrameEncoder,
     mut rx: mpsc::UnboundedReceiver<Outbound>,
     mut out: Vec<u8>,
-    queued: Arc<AtomicUsize>,
+    link: Arc<Link>,
     closed: Arc<Notify>,
     translation: Option<Translation>,
+    stall: Duration,
 ) {
     /// Frames one message into `out`; returns whether it closes the connection.
-    fn encode(message: Outbound, enc: &mut FrameEncoder, out: &mut Vec<u8>, queued: &AtomicUsize, translation: Option<&Translation>) -> bool {
+    fn encode(message: Outbound, enc: &mut FrameEncoder, out: &mut Vec<u8>, link: &Link, translation: Option<&Translation>) -> bool {
         match message {
             Outbound::Packet(payload) => {
-                queued.fetch_sub(payload.len().min(queued.load(Ordering::Relaxed)), Ordering::Relaxed);
+                link.taken(payload.len());
                 match translation {
                     Some(t) => t.encode(&payload, enc, out),
                     None => {
@@ -191,7 +209,7 @@ async fn write_loop(
                 false
             }
             Outbound::Framed(frame) => {
-                queued.fetch_sub(frame.len().min(queued.load(Ordering::Relaxed)), Ordering::Relaxed);
+                link.taken(frame.len());
                 match translation {
                     // Shared frames are 26.3, made with the server's threshold (whether or not
                     // this client compresses): the translator needs the packet itself.
@@ -222,7 +240,7 @@ async fn write_loop(
             }
             Outbound::Batch(messages) => {
                 for message in messages {
-                    if encode(message, enc, out, queued, translation) {
+                    if encode(message, enc, out, link, translation) {
                         return true;
                     }
                 }
@@ -234,14 +252,14 @@ async fn write_loop(
     'outer: while let Some(first) = rx.recv().await {
         let mut next = Some(first);
         while let Some(message) = next {
-            if encode(message, &mut enc, &mut out, &queued, translation.as_ref()) {
+            if encode(message, &mut enc, &mut out, &link, translation.as_ref()) {
                 closing = true;
                 break;
             }
             // Keep batching while more is immediately available, within reason.
             next = if out.len() < 1 << 20 { rx.try_recv().ok() } else { None };
         }
-        if write_half.write_all(&out).await.is_err() {
+        if write_all_within(&mut write_half, &out, stall).await.is_err() {
             break 'outer;
         }
         out.clear();

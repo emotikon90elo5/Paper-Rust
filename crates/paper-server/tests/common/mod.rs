@@ -90,6 +90,13 @@ impl Client {
         self.stream.write_all(&out).expect("write");
     }
 
+    /// Like `send`, for a server that may have closed the connection: whether it was sent.
+    pub fn try_send<P: Packet + Encode>(&mut self, packet: &P) -> bool {
+        let mut out = Vec::new();
+        self.enc.encode(&encode_packet(packet), &mut out).unwrap();
+        self.stream.write_all(&out).is_ok()
+    }
+
     /// Reads one frame, or `None` if nothing arrives before `deadline` or the peer closed.
     fn read_frame(&mut self, deadline: Instant) -> Option<Vec<u8>> {
         let mut buf = [0u8; 16384];

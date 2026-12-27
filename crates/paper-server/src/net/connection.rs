@@ -18,6 +18,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// How long telling a client that its login took too long may take.
+const LAST_WORD: Duration = Duration::from_secs(5);
+
 /// A connection before it is split for the play state.
 pub(super) struct Connection {
     pub stream: TcpStream,
@@ -151,6 +154,13 @@ impl Connection {
         self.flush().await
     }
 
+    /// Tells a client that its login took too long, if it takes that within `limit`: one that
+    /// does not read must not keep the connection.
+    async fn refuse_slow_login(&mut self, limit: Duration) {
+        let reason = Component::translatable("multiplayer.disconnect.slow_login", vec![]);
+        let _ = tokio::time::timeout(limit, self.login_disconnect(reason)).await;
+    }
+
     /// Refuses a login with a reason and closes.
     async fn login_disconnect(&mut self, reason: Component) -> Result<()> {
         if self.enc.is_raw() && self.translator.is_none() {
@@ -203,7 +213,7 @@ pub(super) async fn handle(stream: TcpStream, addr: SocketAddr, shared: Arc<Shar
         Err(_) => {
             // Mirrors vanilla's "Took too long to log in"; the packet only makes sense if
             // the client got as far as the login state, and is harmless otherwise.
-            let _ = conn.login_disconnect(Component::translatable("multiplayer.disconnect.slow_login", vec![])).await;
+            conn.refuse_slow_login(LAST_WORD).await;
             log::debug!("{addr}: took too long to log in");
         }
     }
@@ -294,10 +304,14 @@ async fn status_flow(conn: &mut Connection, shared: &Arc<Shared>, protocol: i32)
     if !shared.config.properties.enable_status {
         return Ok(Finished::Done);
     }
-    // A client sends a status request and then a ping; either may be omitted.
+    // A client sends a status request and then a ping; either may be omitted, and asking for
+    // the status twice ends the connection (`ServerStatusPacketListenerImpl`).
+    let mut answered = false;
     while let Some(frame) = conn.read_frame().await? {
         match packet_id(&frame)? {
+            id if id == status::StatusRequest::ID && answered => break,
             id if id == status::StatusRequest::ID => {
+                answered = true;
                 let snapshot = shared.status.read().clone();
                 let host = shared.plugin_host.read().clone();
                 let json = match host {
@@ -626,4 +640,23 @@ async fn configuration_flow(conn: &mut Connection, shared: &Arc<Shared>, profile
         }
     }
     Ok(Some(LoginResult { profile, settings, brand, virtual_host, boost, let_in: None }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_login_that_does_not_read_ends() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut conn = Connection::new(stream, addr, 1);
+            // Until the sockets hold no more.
+            while tokio::time::timeout(Duration::from_millis(200), conn.stream.write_all(&[0; 65536])).await.is_ok() {}
+            let refused = conn.refuse_slow_login(Duration::from_millis(200));
+            assert!(tokio::time::timeout(Duration::from_secs(5), refused).await.is_ok(), "still writing");
+        });
+    }
 }

@@ -4,12 +4,93 @@
 mod common;
 
 use common::*;
+use paper_protocol::packets::handshake::{Intent, Intention};
+use paper_protocol::packets::{play, status};
 use paper_protocol::text::Component;
 use paper_protocol::types::GameProfile;
 use paper_server::access::Refusal;
 use paper_server::net::{Outbound, PlayerConn};
 use paper_server::server::{JoinRequest, MainTask};
+use rand::RngCore;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// Queues more for a player than the sockets between them hold.
+fn flood(server: &paper_server::RunningServer, id: i32) {
+    server
+        .handle
+        .run(move |s| {
+            // (Which does not compress.)
+            let mut noise = vec![0u8; 1_000_000];
+            rand::thread_rng().fill_bytes(&mut noise);
+            let packet = play::CustomPayload { channel: "test:flood".into(), data: paper_protocol::codec::RemainingBytes(noise) };
+            for _ in 0..40 {
+                s.send(id, &packet);
+            }
+        })
+        .unwrap();
+}
+
+/// How long the server takes to let go of a connection whose client reads nothing (writing
+/// to a socket the other side has dropped fails).
+fn time_to_reset(client: &mut Client, limit: Duration) -> Duration {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if !client.try_send(&play::ClientTickEnd {}) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    started.elapsed()
+}
+
+#[test]
+fn a_client_that_does_not_read_is_dropped_when_kicked() {
+    let server = start_server(|_| {});
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let id = alice.entity_id;
+    flood(&server, id);
+    server.handle.run(move |s| s.kick(id, &Component::text("Out"), "KICKED")).unwrap();
+    let took = time_to_reset(&mut alice, Duration::from_secs(25));
+    assert!(took < Duration::from_secs(20), "the connection is still there after {took:?}");
+
+    // One that reads, if late, gets everything, the reason included.
+    let mut bob = Client::join(server.port(), "Bob");
+    bob.expect::<play::PlayerPosition>();
+    let id = bob.entity_id;
+    flood(&server, id);
+    server.handle.run(move |s| s.kick(id, &Component::text("Out"), "KICKED")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let kicked: play::Disconnect = bob.find(TIMEOUT, |_: &play::Disconnect| true).expect("the reason arrives");
+    assert_eq!(kicked.reason.to_plain(), "Out");
+    server.stop();
+}
+
+#[test]
+fn a_client_that_stops_reading_times_out() {
+    let server = start_server(|c| c.paper.network.read_timeout_seconds = 3);
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    flood(&server, alice.entity_id);
+    // It goes on sending, so only its not reading gives it away (well before keep-alives do).
+    let took = time_to_reset(&mut alice, Duration::from_secs(14));
+    assert!(took < Duration::from_secs(12), "the connection is still there after {took:?}");
+    assert_eq!(server.handle.run(|s| s.players.len()), Some(0));
+    server.stop();
+}
+
+#[test]
+fn a_status_is_told_once() {
+    let server = start_server(|_| {});
+    let mut c = Client::connect(server.port());
+    c.send(&Intention { protocol_version: paper_data::PROTOCOL_VERSION, server_address: "localhost".into(), server_port: 25565, intent: Intent::Status });
+    c.send(&status::StatusRequest {});
+    c.expect::<status::StatusResponse>();
+    c.send(&status::StatusRequest {});
+    assert!(c.wait_closed(Duration::from_secs(5)), "asking again ends the connection");
+    server.stop();
+}
 
 /// Has a player enter the world who passed the login, and answers whether they did and what
 /// they were told if not.
