@@ -510,6 +510,7 @@ impl Server {
             dragon: (name == super::dragon::DRAGON).then(|| Box::new(super::dragon::DragonBrain::new(super::dragon::Phase::HoldingPattern))),
             warden: super::warden::brain_of(&name),
             wither: super::wither::brain_of(&name),
+            copper: super::copper_golem::brain_of(&name),
         };
         // Equipment and variants picked when spawning (`finalizeSpawn`).
         match name.as_str() {
@@ -575,6 +576,9 @@ impl Server {
         if self.mob_environment(world, id) {
             return;
         }
+        if self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == super::copper_golem::COPPER_GOLEM) && self.copper_golem_weathers(world, id) {
+            return;
+        }
         if self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == super::wither::WITHER) {
             self.keep_wither_bar(world, id);
         }
@@ -616,6 +620,8 @@ impl Server {
             }
         } else if name == super::wither::WITHER {
             self.tick_wither(world, id);
+        } else if name == super::copper_golem::COPPER_GOLEM {
+            self.tick_copper_golem(world, id);
         } else {
             self.mob_ai(world, id);
         }

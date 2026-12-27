@@ -304,6 +304,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
                 }
                 "minecraft:copper_golem" => {
                     c.insert("weather_state", Tag::String(WEATHER_STATES[mob.variant.clamp(0, 3) as usize].to_owned()));
+                    if let Some(golem) = &mob.copper {
+                        c.insert("next_weather_age", Tag::Long(golem.next_weathering));
+                    }
                 }
                 "minecraft:parrot" | "minecraft:axolotl" => {
                     c.insert("Variant", Tag::Int(mob.variant));
@@ -536,6 +539,10 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                 }),
                 warden: (info.name == crate::server::warden::WARDEN).then(|| Box::new(crate::server::warden::WardenBrain::load(c))),
                 wither: crate::server::wither::brain_of(&info.name),
+                copper: crate::server::copper_golem::brain_of(&info.name).map(|mut golem| {
+                    golem.next_weathering = c.i64("next_weather_age").unwrap_or(-1);
+                    golem
+                }),
             }))
         }
         name if super::hanging::is_hanging(name) => EntityKind::Hanging(Box::new(hanging_from_nbt(name, c)?)),
@@ -665,6 +672,7 @@ mod tests {
             dragon: None,
             warden: None,
             wither: None,
+            copper: None,
         };
         mob.living.health = 13.5;
         mob.equipment[5] = Slot::of(paper_data::items::id("minecraft:iron_helmet").unwrap() as i32, 1);

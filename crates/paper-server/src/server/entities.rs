@@ -1289,6 +1289,11 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                     m = m.optional_block_state(i, mob.carried.map(|s| s as i32));
                 }
             }
+            if let (Some(&(i, serializer)), Some(state)) = (info.data.get("COPPER_GOLEM_STATE"), super::copper_golem::state_of(e)) {
+                if state != 0 || !spawning {
+                    m = m.varint_as(i, serializer as i32, state);
+                }
+            }
             if let Some(&(i, serializer)) = info.data.get("DATA_WEATHER_STATE") {
                 if mob.variant != 0 || !spawning {
                     m = m.varint_as(i, serializer as i32, mob.variant);

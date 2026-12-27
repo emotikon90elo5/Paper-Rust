@@ -447,6 +447,8 @@ pub struct Mob {
     pub dragon: Option<Box<crate::server::dragon::DragonBrain>>,
     /// Wardens: what they are doing and who they are angry at (see `server::warden`).
     pub warden: Option<Box<crate::server::warden::WardenBrain>>,
+    /// Copper golems: their oxidation and errands (see `server::copper_golem`).
+    pub copper: Option<Box<crate::server::copper_golem::CopperBrain>>,
     /// Withers: what their heads are after (see `server::wither`).
     pub wither: Option<Box<crate::server::wither::WitherBrain>>,
 }

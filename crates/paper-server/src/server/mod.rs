@@ -27,6 +27,7 @@ mod beds;
 mod machines;
 mod mining;
 pub mod containers;
+pub mod copper_golem;
 pub mod attributes;
 pub mod effects;
 pub mod enchanting;

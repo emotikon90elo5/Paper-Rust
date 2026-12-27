@@ -142,6 +142,7 @@ pub fn container_block(state: u32) -> Option<ContainerBlock> {
     Some(match blocks::block_of_state(state).name {
         "minecraft:chest" | "minecraft:trapped_chest" => ContainerBlock::Chest,
         "minecraft:barrel" => ContainerBlock::Barrel,
+        name if name.ends_with("copper_chest") => ContainerBlock::Chest,
         "minecraft:ender_chest" => ContainerBlock::EnderChest,
         "minecraft:crafting_table" => ContainerBlock::CraftingTable,
         "minecraft:furnace" => ContainerBlock::Furnace("minecraft:smelting"),
@@ -973,7 +974,7 @@ impl Server {
     }
 
     /// Sends container slot changes to every viewer except `except`.
-    fn broadcast_container_slots(&mut self, except: i32, world: usize, positions: &[BlockPos], items: &[Slot], changed: &[usize]) {
+    pub(super) fn broadcast_container_slots(&mut self, except: i32, world: usize, positions: &[BlockPos], items: &[Slot], changed: &[usize]) {
         let viewers: Vec<i32> = self.players.values().filter(|p| p.entity_id != except && positions.iter().any(|pos| self.menu_shows(p.open_menu.as_ref(), world, *pos))).map(|p| p.entity_id).collect();
         for v in viewers {
             let Some(p) = self.players.get_mut(&v) else { continue };
@@ -1110,6 +1111,7 @@ impl Server {
 fn block_entity_id(state: u32) -> String {
     match blocks::block_of_state(state).name {
         "minecraft:trapped_chest" => "minecraft:trapped_chest".into(),
+        name if name.ends_with("copper_chest") => "minecraft:chest".into(),
         name => name.to_owned(),
     }
 }

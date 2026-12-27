@@ -560,10 +560,14 @@ impl Server {
         }
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let Some(mob) = e.mob() else { return };
-        let equipment: Vec<Slot> = mob.equipment[..6].iter().filter(|s| !s.is_empty()).cloned().collect();
+        // What a copper golem carries and wears is never lost, mob drops or not
+        // (`CopperGolem.dropEquipment`).
+        let golem = info.name == super::copper_golem::COPPER_GOLEM;
+        let kept: Vec<Slot> = if golem { mob.equipment.iter().filter(|s| !s.is_empty()).cloned().collect() } else { Vec::new() };
+        let equipment: Vec<Slot> = mob.equipment[..6].iter().filter(|s| !golem && !s.is_empty()).cloned().collect();
         // Saddles and body armour (put on by players) always drop with the loot; a chest and
         // what it holds drop even without it (`AbstractChestedHorse.dropEquipment`).
-        let worn: Vec<Slot> = mob.equipment[6..].iter().filter(|s| !s.is_empty()).cloned().collect();
+        let worn: Vec<Slot> = mob.equipment[6..].iter().filter(|s| !golem && !s.is_empty()).cloned().collect();
         let chest_item = Slot::of(items::id("minecraft:chest").unwrap_or(0) as i32, 1);
         let chest: Vec<Slot> = mob.chest.as_ref().map(|c| std::iter::once(chest_item).chain(c.iter().filter(|s| !s.is_empty()).cloned()).collect()).unwrap_or_default();
         // Loot and experience are worked out before EntityDeathEvent, which may change them.
@@ -593,7 +597,7 @@ impl Server {
         // The wither leaves a nether star (`WitherBoss.dropCustomDeathLoot`).
         let wither = info.name == super::wither::WITHER;
         let star = items::id("minecraft:nether_star").filter(|_| wither && self.worlds[world].rules.bool("mob_drops")).map(|i| Slot::of(i as i32, 1));
-        let drops: Vec<Slot> = drops.into_iter().chain(chest).chain(star).collect();
+        let drops: Vec<Slot> = drops.into_iter().chain(chest).chain(star).chain(kept).collect();
         // Plugin hook: EntityDeathEvent can cancel the death and change the drops.
         let Some((drops, xp)) = crate::plugins::events::on_entity_death(self, world, id, &damage, drops, xp) else {
             // A plugin cancelled the death: back to half a heart.
@@ -607,7 +611,12 @@ impl Server {
             self.play_sound(world, pos, sound, mob_category(info), 1.0, Self::mob_pitch(world, self, id), None);
         }
         self.broadcast_entity(world, id, Bytes::from(encode_packet(&play::EntityEvent { entity_id: id, status: 3 })));
+        self.golem_close(world, id);
         if let Some(m) = self.worlds[world].entities.get_mut(&id).and_then(|e| e.mob_mut()) {
+            // (They fall below; the body keeps nothing.)
+            if golem {
+                m.equipment = Default::default();
+            }
             m.living.death_time = 1;
             m.brain.target = None;
             m.brain.path.clear();
