@@ -394,6 +394,10 @@ public final class CraftServer extends AbstractServer {
         final HostPlayer player = this.players.remove(uuid);
         if (player != null) {
             player.markOffline();
+            // As CraftBukkit does after PlayerQuitEvent: the plugin manager forgets the player,
+            // whom plugins' attachments no longer reach. (Not in markOffline, which players who
+            // are still logging in go through.)
+            player.clearPermissions();
         }
         return player;
     }

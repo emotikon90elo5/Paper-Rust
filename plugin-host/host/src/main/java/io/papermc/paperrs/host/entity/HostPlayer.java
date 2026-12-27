@@ -93,6 +93,11 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
         }
     }
 
+    /** Drops all permissions and attachments: the player left. */
+    public void clearPermissions() {
+        this.perm.clearPermissions();
+    }
+
     /** The player from {@code PlayerLoginEvent} joined with this state. */
     public void joined(final Map<String, Object> state) {
         this.entityId = Values.i32(state, "entity_id", 0);
