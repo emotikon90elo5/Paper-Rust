@@ -499,6 +499,7 @@ impl Server {
             chest: None,
             strength: 3,
             dragon: (name == super::dragon::DRAGON).then(|| Box::new(super::dragon::DragonBrain::new(super::dragon::Phase::HoldingPattern))),
+            warden: super::warden::brain_of(&name),
         };
         // Equipment and variants picked when spawning (`finalizeSpawn`).
         match name.as_str() {
@@ -588,7 +589,10 @@ impl Server {
         if riding || self.steered(world, id) {
             return;
         }
-        if sitting || unaware {
+        // Coming up, digging away and the like hold a warden still.
+        let held = name == super::warden::WARDEN && !unaware && self.tick_warden(world, id);
+        if held {
+        } else if sitting || unaware {
             if let Some(m) = self.worlds[world].entities.get_mut(&id).and_then(|e| e.mob_mut()) {
                 m.brain.path.clear();
                 m.brain.path_request = None;
@@ -1303,7 +1307,7 @@ impl Server {
 
     /// Ambient noises now and then (`Mob.baseTick`).
     fn mob_sounds(&mut self, world: usize, id: i32) {
-        let Some(e) = self.worlds[world].entities.get_mut(&id).filter(|e| !e.flags.silent) else { return };
+        let Some(e) = self.worlds[world].entities.get_mut(&id).filter(|e| !e.flags.silent && !super::warden::shielded(e)) else { return };
         let Some(sound) = e.info.ambient_sound.clone() else { return };
         let pos = e.pos;
         let category = if e.info.category == "MONSTER" { category::HOSTILE } else { category::NEUTRAL };
@@ -1687,6 +1691,10 @@ impl Server {
             }
             if peaceful && info.category == "MONSTER" {
                 e.removed = true;
+                continue;
+            }
+            // A warden goes by digging, not by being left behind.
+            if super::warden::is_warden_mob(mob) {
                 continue;
             }
             let Some(nearest) = players.iter().map(|p| p.distance_squared(pos)).reduce(f64::min) else { continue };

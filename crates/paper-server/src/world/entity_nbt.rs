@@ -418,6 +418,7 @@ pub fn entity_from_nbt(id: i32, c: &Compound) -> Option<Entity> {
                     brain.death_time = c.i32("DragonDeathTime").unwrap_or(0);
                     Box::new(brain)
                 }),
+                warden: crate::server::warden::brain_of(&info.name),
             }))
         }
         name if super::hanging::is_hanging(name) => EntityKind::Hanging(Box::new(hanging_from_nbt(name, c)?)),
@@ -542,6 +543,7 @@ mod tests {
             chest: None,
             strength: 3,
             dragon: None,
+            warden: None,
         };
         mob.living.health = 13.5;
         mob.equipment[5] = Slot::of(paper_data::items::id("minecraft:iron_helmet").unwrap() as i32, 1);

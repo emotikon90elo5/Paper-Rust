@@ -356,6 +356,9 @@ impl Server {
         if self.worlds[world].entities.get(&id).is_some_and(|e| e.flags.invulnerable) && !damage.is("bypasses_invulnerability") && !by_creative {
             return false;
         }
+        if self.worlds[world].entities.get(&id).is_some_and(super::warden::shielded) && !damage.is("bypasses_invulnerability") {
+            return false;
+        }
         if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Boat { .. })) {
             return self.hurt_boat(world, id, &damage, amount);
         }

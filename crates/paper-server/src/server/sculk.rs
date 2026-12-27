@@ -12,7 +12,6 @@
 //! world notes which blocks have some (`World::sculk_active`) so only those are ticked.
 
 use super::effects::ActiveEffect;
-use super::mobs::SpawnReason;
 use super::Server;
 use crate::config::GameMode;
 use crate::world::block_updates::sculk::{self as block, Cursor, CALIBRATED, CATALYST, SENSOR, SHRIEKER};
@@ -658,8 +657,7 @@ impl Server {
             if crate::world::entity::collides(w, &room) {
                 continue;
             }
-            if self.spawn_mob(world, "minecraft:warden", at, SpawnReason::Natural).is_some() {
-                self.play_sound(world, at, "minecraft:entity.warden.agitated", super::survival::category::HOSTILE, 5.0, 1.0, None);
+            if self.emerge_warden(world, at).is_some() {
                 return true;
             }
         }
