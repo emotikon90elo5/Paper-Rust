@@ -33,6 +33,13 @@ fn wait_reading(client: &mut Client, what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// Mobs that spawn by themselves would get in the carts, or in their way.
+fn start_quiet(tweak: impl FnOnce(&mut paper_server::config::Config)) -> RunningServer {
+    let server = start_server(tweak);
+    server.handle.run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false))).unwrap();
+    server
+}
+
 fn join(server: &RunningServer) -> (Client, i32) {
     let mut alice = Client::join(server.port(), "Alice");
     alice.expect::<play::PlayerPosition>();
@@ -109,7 +116,7 @@ fn click(client: &mut Client, id: i32, sneaking: bool) {
 
 #[test]
 fn minecarts_are_placed_ridden_and_broken() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Survival);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Survival);
     let (mut alice, id) = join(&server);
     track(&server, 9, 24, 9);
     let minecart = item("minecraft:minecart");
@@ -150,7 +157,7 @@ fn minecarts_are_placed_ridden_and_broken() {
 
 #[test]
 fn creative_players_break_minecarts_without_a_drop() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Creative);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Creative);
     let (mut alice, _) = join(&server);
     track(&server, 9, 11, 9);
     let cart = spawn(&server, "minecraft:minecart", 9.5, 9.5);
@@ -163,7 +170,7 @@ fn creative_players_break_minecarts_without_a_drop() {
 
 #[test]
 fn minecarts_follow_slopes_curves_and_powered_rails() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Creative);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Creative);
     let (mut alice, _) = join(&server);
     let stone = blocks::default_state("minecraft:stone").unwrap();
     // Down a slope: it speeds up on its own, rolls on and leaves the end of the track.
@@ -184,6 +191,9 @@ fn minecarts_follow_slopes_curves_and_powered_rails() {
     push(&server, turner, 0.4, 0.0);
     wait_reading(&mut alice, "the cart round the corner", || position(&server, turner).is_some_and(|p| (p.x - 12.5).abs() < 0.01 && p.z > 17.0));
 
+    // The next track crosses this one, so this cart must not be in the way.
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&turner).unwrap().removed = true).unwrap();
+
     // An unpowered powered rail stops it; a powered one sends it off from a wall.
     set(&server, 9, Y, 18, stone);
     track(&server, 11, 14, 18);
@@ -200,7 +210,7 @@ fn minecarts_follow_slopes_curves_and_powered_rails() {
 
 #[test]
 fn detector_and_activator_rails_work() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Creative);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Creative);
     let (mut alice, id) = join(&server);
     let detector = state("minecraft:detector_rail", &[("shape", "east_west")]);
     track(&server, 9, 9, 12);
@@ -230,7 +240,7 @@ fn detector_and_activator_rails_work() {
 
 #[test]
 fn walking_players_and_other_carts_push_minecarts() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Creative);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Creative);
     let (mut alice, id) = join(&server);
     track(&server, 6, 24, 9);
     let first = spawn(&server, "minecraft:minecart", 10.5, 9.5);
@@ -251,7 +261,7 @@ fn walking_players_and_other_carts_push_minecarts() {
 
 #[test]
 fn chest_and_hopper_minecarts_keep_items_and_furnace_minecarts_drive() {
-    let server = start_server(|c| c.properties.gamemode = GameMode::Survival);
+    let server = start_quiet(|c| c.properties.gamemode = GameMode::Survival);
     let (mut alice, id) = join(&server);
     let diamond = item("minecraft:diamond");
     track(&server, 9, 11, 9);
@@ -309,7 +319,7 @@ fn minecarts_and_their_contents_survive_a_restart() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let diamond = item("minecraft:diamond");
-    let server = start_server(|c| c.root = root.clone());
+    let server = start_quiet(|c| c.root = root.clone());
     let (mut alice, _) = join(&server);
     track(&server, 9, 16, 9);
     let ids = ["minecraft:chest_minecart", "minecraft:hopper_minecart", "minecraft:furnace_minecart"];
@@ -328,7 +338,7 @@ fn minecarts_and_their_contents_survive_a_restart() {
     wait_reading(&mut alice, "a moment", || true);
     server.stop();
 
-    let server = start_server(|c| c.root = root.clone());
+    let server = start_quiet(|c| c.root = root.clone());
     let (mut alice, _) = join(&server);
     wait_reading(&mut alice, "the carts back", || ids.iter().all(|name| find(&server, name).is_some()));
     assert_eq!(chest(&server, find(&server, ids[0]).unwrap())[26], Slot::of(diamond, 7));

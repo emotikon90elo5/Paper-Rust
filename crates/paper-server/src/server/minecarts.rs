@@ -593,7 +593,13 @@ impl Server {
         let pos = e.pos;
         let power = 4.0 + rand::thread_rng().gen::<f32>() * 1.5 * speed_squared.sqrt().min(5.0) as f32;
         // Plugins may stop it, or change its power (`ExplosionPrimeEvent`).
-        let Some((power, fire)) = events::on_explosion_prime(self, world, id, power, false) else { return };
+        let Some((power, fire)) = events::on_explosion_prime(self, world, id, power, false) else {
+            // It is no longer lit, or it would ask again every tick.
+            if let Some(m) = self.worlds[world].entities.get_mut(&id).and_then(cart_mut) {
+                m.fuse = -1;
+            }
+            return;
+        };
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
         e.removed = true;
         let riders = e.passengers.clone();
