@@ -155,6 +155,7 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "blockdata" -> this.blockData((Player) sender);
                 case "metas" -> this.metas((Player) sender);
                 case "specialmetas" -> this.specialMetas((Player) sender);
+                case "itemformat" -> this.itemFormat((Player) sender);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1334,6 +1335,61 @@ final class ApiTests implements Listener, CommandExecutor {
         check(failures, inventory.getItem(5).getItemMeta() instanceof org.bukkit.inventory.meta.SpawnEggMeta m
             && m.getCustomSpawnedType() == org.bukkit.entity.EntityType.COW, "spawn egg " + inventory.getItem(5));
         report(player, "specialmetas", failures);
+    }
+
+    /** Vanilla's saved form of items: bytes, the map of {@code serialize} and configuration files. */
+    private void itemFormat(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack sword = ItemStack.of(Material.DIAMOND_SWORD);
+        sword.editMeta(meta -> {
+            meta.displayName(Component.text("Edge"));
+            meta.lore(List.of(Component.text("first"), Component.text("second")));
+            meta.addEnchant(org.bukkit.enchantments.Enchantment.SHARPNESS, 3, true);
+            meta.setUnbreakable(true);
+            meta.getPersistentDataContainer().set(new NamespacedKey("paper-rs-bukkit-test", "uses"), org.bukkit.persistence.PersistentDataType.INTEGER, 7);
+        });
+        final ItemStack inner = ItemStack.of(Material.DIAMOND, 5);
+        final ItemStack bundle = ItemStack.of(Material.BUNDLE);
+        bundle.editMeta(org.bukkit.inventory.meta.BundleMeta.class, meta -> { meta.addItem(sword.clone()); meta.addItem(inner); });
+
+        final Map<String, Object> map = sword.serialize();
+        check(failures, "minecraft:diamond_sword".equals(map.get("id")) && Integer.valueOf(1).equals(map.get("count"))
+            && Integer.valueOf(1).equals(map.get("schema_version")) && map.get("DataVersion") instanceof Integer, "keys " + map);
+        check(failures, map.get("components") instanceof Map<?, ?> components
+            && "{\"minecraft:sharpness\":3}".equals(components.get("minecraft:enchantments")) && "{}".equals(components.get("minecraft:unbreakable"))
+            && "{PublicBukkitValues:{\"paper-rs-bukkit-test:uses\":7}}".equals(components.get("minecraft:custom_data")), "components " + map.get("components"));
+        for (ItemStack item : List.of(sword, bundle, inner)) {
+            final ItemStack fromBytes = ItemStack.deserializeBytes(item.serializeAsBytes());
+            check(failures, fromBytes.equals(item), "bytes " + item + " " + fromBytes);
+            check(failures, ItemStack.deserialize(item.serialize()).equals(item), "map " + item);
+        }
+        final byte[] bytes = sword.serializeAsBytes();
+        check(failures, bytes[0] == 0x1f && bytes[1] == (byte) 0x8b, "gzip");
+
+        final ItemStack[] back = ItemStack.deserializeItemsFromBytes(ItemStack.serializeItemsAsBytes(List.of(sword, ItemStack.empty(), bundle)));
+        check(failures, back.length == 3 && back[0].equals(sword) && back[1].isEmpty() && back[2].equals(bundle), "items " + java.util.Arrays.toString(back));
+
+        final org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
+        yaml.set("item", bundle);
+        final String text = yaml.saveToString();
+        final org.bukkit.configuration.file.YamlConfiguration read = new org.bukkit.configuration.file.YamlConfiguration();
+        try {
+            read.loadFromString(text);
+        } catch (org.bukkit.configuration.InvalidConfigurationException e) {
+            failures.add(e.getMessage());
+        }
+        check(failures, bundle.equals(read.getItemStack("item")), "yaml " + text);
+
+        check(failures, "minecraft:air".equals(ItemStack.empty().serialize().get("id")) && ItemStack.deserialize(ItemStack.empty().serialize()).isEmpty(), "air");
+        try {
+            final Map<String, Object> newer = new java.util.LinkedHashMap<>(map);
+            newer.put("DataVersion", Integer.MAX_VALUE);
+            ItemStack.deserialize(newer);
+            failures.add("newer data version read");
+        } catch (RuntimeException expected) {
+            // refused
+        }
+        report(player, "itemformat", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

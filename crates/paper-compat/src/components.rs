@@ -1060,6 +1060,16 @@ impl Ids for Same {
     }
 }
 
+/// The bytes of one 26.3 component value. The walker only finds where it ends: even with the
+/// ids kept, what it writes is the older versions' form of some components.
+fn component_bytes(r: &mut Reader<'_>, ty: i32) -> Result<Vec<u8>> {
+    let from = r.peek();
+    let mut value = Rw { r: r.clone(), w: Vec::new() };
+    component(&Same, &mut value, ty)?;
+    *r = value.r;
+    Ok(from[..from.len() - r.remaining()].to_vec())
+}
+
 /// Reads a 26.3 slot (trusted encoding) into an item stack whose component values are their
 /// bytes, as the server holds them.
 pub fn read_slot(r: &mut Reader<'_>) -> Result<Option<paper_protocol::types::ItemStack>> {
@@ -1073,15 +1083,32 @@ pub fn read_slot(r: &mut Reader<'_>) -> Result<Option<paper_protocol::types::Ite
     let mut stack = paper_protocol::types::ItemStack::new(item, count);
     for _ in 0..added {
         let ty = r.varint()?;
-        let mut value = Rw { r: r.clone(), w: Vec::new() };
-        component(&Same, &mut value, ty)?;
-        *r = value.r;
-        stack.added.push((ty, value.w));
+        stack.added.push((ty, component_bytes(r, ty)?));
     }
     for _ in 0..removed {
         stack.removed.push(r.varint()?);
     }
     Ok(Some(stack))
+}
+
+/// Reads one 26.3 item template into an item stack whose component values are their bytes.
+pub fn read_template(r: &mut Reader<'_>) -> Result<paper_protocol::types::ItemStack> {
+    // Walking it whole first checks the nesting depth.
+    let mut walk = Rw { r: r.clone(), w: Vec::new() };
+    template(&Same, &mut walk)?;
+    let item = r.varint()?;
+    let count = r.varint()?;
+    let added = r.len(256)?;
+    let removed = r.len(256)?;
+    let mut stack = paper_protocol::types::ItemStack::new(item, count);
+    for _ in 0..added {
+        let ty = r.varint()?;
+        stack.added.push((ty, component_bytes(r, ty)?));
+    }
+    for _ in 0..removed {
+        stack.removed.push(r.varint()?);
+    }
+    Ok(stack)
 }
 
 /// Reads a list of 26.3 item templates (`bundle_contents`, `charged_projectiles`) into item
@@ -1091,25 +1118,7 @@ pub fn read_templates(data: &[u8]) -> Result<Vec<paper_protocol::types::ItemStac
     let n = r.len(256)?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        // Walking it whole first checks the nesting depth.
-        let mut walk = Rw { r: r.clone(), w: Vec::new() };
-        template(&Same, &mut walk)?;
-        let item = r.varint()?;
-        let count = r.varint()?;
-        let added = r.len(256)?;
-        let removed = r.len(256)?;
-        let mut stack = paper_protocol::types::ItemStack::new(item, count);
-        for _ in 0..added {
-            let ty = r.varint()?;
-            let mut value = Rw { r: r.clone(), w: Vec::new() };
-            component(&Same, &mut value, ty)?;
-            r = value.r;
-            stack.added.push((ty, value.w));
-        }
-        for _ in 0..removed {
-            stack.removed.push(r.varint()?);
-        }
-        out.push(stack);
+        out.push(read_template(&mut r)?);
     }
     if !r.is_empty() {
         bail!("bytes left after the items");
