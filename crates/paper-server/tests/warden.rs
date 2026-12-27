@@ -163,14 +163,14 @@ fn the_warden_grows_angry_at_what_it_hears_and_then_attacks() {
     assert_eq!(health(&server, player), 20.0);
     wait_reading(&mut alice, "the hunt", TIMEOUT, || brain(&server, id, |w| w.attack_target) == Some(Some(player)));
 
-    // In reach, it hits her: 30 damage is the end of her.
-    move_player(&server, player, 0.5, 1.8);
-    wait_reading(&mut alice, "the blow", TIMEOUT, || health(&server, player) < 20.0);
-
     // What anger there is, is saved with it.
     let loaded = server.handle.run(move |s| paper_server::world::entity_nbt::entity_from_nbt(1, &paper_server::world::entity_nbt::entity_to_nbt(&s.worlds[0].entities[&id]).unwrap())).unwrap().unwrap();
     let saved = &loaded.mob().unwrap().warden.as_ref().unwrap().suspects;
     assert_eq!(saved.len(), 1);
+
+    // In reach, it hits her: 30 damage is the end of her.
+    move_player(&server, player, 0.5, 1.8);
+    wait_reading(&mut alice, "the blow", TIMEOUT, || health(&server, player) < 20.0);
     server.stop();
 }
 
@@ -209,5 +209,43 @@ fn the_warden_darkens_the_sight_of_players_near() {
     let darkness = paper_data::effects::by_name("minecraft:darkness").unwrap().id;
     // Every six seconds.
     wait_reading(&mut alice, "darkness", Duration::from_secs(30), || server.handle.run(move |s| s.players[&player].effects.iter().any(|e| e.id == darkness)).unwrap());
+    server.stop();
+}
+
+#[test]
+fn the_warden_goes_to_what_it_hears_and_sniffs_players_out() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    move_player(&server, player, 0.5, 40.5);
+    let id = spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    wait_reading(&mut alice, "it to stand", TIMEOUT, || server.handle.run(move |s| s.worlds[0].entities[&id].on_ground).unwrap());
+
+    // Something with nobody behind it: nothing to be angry at, but worth a look.
+    let heard = Vec3::new(10.5, -60.0, 0.5);
+    let distance = |server: &RunningServer| server.handle.run(move |s| s.worlds[0].entities[&id].pos.distance_squared(heard)).unwrap();
+    noise(&server, heard, None);
+    wait_reading(&mut alice, "it to go there", Duration::from_secs(30), || distance(&server) < 9.0);
+    assert_eq!(anger(&server, id), 0);
+
+    // A player near is sniffed for, and, within six blocks, held against them.
+    hold_still(&server, id);
+    // She comes near unheard (what a creative player does goes unnoticed).
+    let mode = |mode: GameMode| server.handle.run(move |s| s.players.get_mut(&player).unwrap().game_mode = mode).unwrap();
+    mode(GameMode::Creative);
+    let at = server.handle.run(move |s| s.worlds[0].entities[&id].pos).unwrap();
+    move_player(&server, player, at.x + 4.0, at.z);
+    alice.drain(Duration::from_secs(2));
+    assert_eq!(anger(&server, id), 0);
+    mode(GameMode::Survival);
+    with_brain(&server, id, |w| {
+        w.disturbance = None;
+        w.sniff_cooldown = 0;
+    });
+    alice.clear_backlog();
+    alice.find(TIMEOUT, |m: &play::SetEntityData| posed(m, id, 12)).expect("the sniffing pose");
+    assert_eq!(brain(&server, id, |w| w.activity), Some(Activity::Sniffing));
+    wait_reading(&mut alice, "it to smell her", Duration::from_secs(30), || anger(&server, id) > 0);
+    assert!(brain(&server, id, |w| w.disturbance.is_some()).unwrap());
     server.stop();
 }

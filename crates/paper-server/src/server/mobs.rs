@@ -1084,7 +1084,11 @@ impl Server {
 
         // `SPEED_MULTIPLIER_WHEN_FIGHTING` and `_WHEN_IDLE`.
         if kind == Behavior::Warden {
-            brain.speed_factor = if brain.target.is_some() { 1.2 } else { 0.5 };
+            brain.speed_factor = match brain.target {
+                Some(_) => 1.2,
+                None if brain.walk_target.is_some() => 0.7,
+                None => 0.5,
+            };
         }
 
         // Plan a path towards the goal (recomputed every few ticks while chasing).

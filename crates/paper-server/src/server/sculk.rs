@@ -120,7 +120,7 @@ fn block_in(tag: &str, state: u32) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Vibration {
     event: String,
-    pos: Vec3,
+    pub(super) pos: Vec3,
     distance: f32,
     source: Option<Uuid>,
     projectile_owner: Option<Uuid>,
