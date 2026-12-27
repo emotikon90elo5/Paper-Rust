@@ -42,11 +42,14 @@ pub enum Behavior {
     Still,
     /// Throws snowballs at monsters (snow golems).
     Snowman,
+    /// Goes after whom it is angry at (wardens, see `server::warden`).
+    Warden,
 }
 
 pub fn behavior(name: &str, category: &str) -> Behavior {
     match name {
-        "minecraft:zombie" | "minecraft:husk" | "minecraft:drowned" | "minecraft:zombie_villager" | "minecraft:spider" | "minecraft:cave_spider" | "minecraft:silverfish" | "minecraft:endermite" | "minecraft:vindicator" | "minecraft:zoglin" | "minecraft:hoglin" | "minecraft:piglin_brute" | "minecraft:ravager" | "minecraft:warden" => Behavior::Melee,
+        "minecraft:zombie" | "minecraft:husk" | "minecraft:drowned" | "minecraft:zombie_villager" | "minecraft:spider" | "minecraft:cave_spider" | "minecraft:silverfish" | "minecraft:endermite" | "minecraft:vindicator" | "minecraft:zoglin" | "minecraft:hoglin" | "minecraft:piglin_brute" | "minecraft:ravager" => Behavior::Melee,
+        "minecraft:warden" => Behavior::Warden,
         "minecraft:skeleton" | "minecraft:stray" | "minecraft:bogged" | "minecraft:pillager" => Behavior::Archer,
         "minecraft:creeper" => Behavior::Creeper,
         "minecraft:enderman" | "minecraft:zombified_piglin" | "minecraft:wolf" | "minecraft:piglin" | "minecraft:iron_golem" | "minecraft:llama" | "minecraft:polar_bear" | "minecraft:panda" | "minecraft:bee" | "minecraft:goat" => Behavior::Neutral,
@@ -505,6 +508,7 @@ impl Server {
             chest: None,
             strength: 3,
             dragon: (name == super::dragon::DRAGON).then(|| Box::new(super::dragon::DragonBrain::new(super::dragon::Phase::HoldingPattern))),
+            warden: super::warden::brain_of(&name),
         };
         // Equipment and variants picked when spawning (`finalizeSpawn`).
         match name.as_str() {
@@ -598,7 +602,10 @@ impl Server {
         if riding || self.steered(world, id) {
             return;
         }
-        if sitting || unaware {
+        // Coming up, digging away and the like hold a warden still.
+        let held = name == super::warden::WARDEN && !unaware && self.tick_warden(world, id);
+        if held {
+        } else if sitting || unaware {
             if let Some(m) = self.worlds[world].entities.get_mut(&id).and_then(|e| e.mob_mut()) {
                 m.brain.path.clear();
                 m.brain.path_request = None;
@@ -764,7 +771,8 @@ impl Server {
         // A target found this tick that plugins are still to be asked about, and why.
         let mut found_target: Option<(i32, &str)> = None;
         // Forget targets that left, died, went creative or out of range.
-        if let Some(t) = brain.target {
+        // (A warden's target goes by its anger, not by distance.)
+        if let Some(t) = brain.target.filter(|_| kind != Behavior::Warden) {
             let keep = match self.players.get(&t) {
                 Some(p) => p.world == world && !p.dead && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) && Vec3::new(p.loc.x, p.loc.y, p.loc.z).distance_squared(pos) < follow * follow,
                 None => w.entities.get(&t).is_some_and(|o| o.is_alive() && o.pos.distance_squared(pos) < follow * follow),
@@ -993,16 +1001,16 @@ impl Server {
                     }
                     let reach = e.bounding_box().inflate(0.828_427, 0.0, 0.828_427);
                     let target_box = Aabb::of_entity(tp, 0.6, 1.8);
-                    if brain.attack_cooldown <= 0 && reach.intersects(&target_box) {
-                        brain.attack_cooldown = 20;
-                        swing = true;
+                    if brain.attack_cooldown <= 0 && reach.intersects(&target_box) && !super::warden::charging(mob) {
+                        brain.attack_cooldown = if kind == Behavior::Warden { 18 } else { 20 };
+                        swing = kind != Behavior::Warden;
                         // With the held weapon's modifier and effects, as attributes.
                         let amount = mob.attributes.value("attack_damage") as f32;
                         attack = Some((t, amount));
                     }
                 }
             }
-        } else if matches!(kind, Behavior::Animal | Behavior::Neutral | Behavior::Melee | Behavior::Archer | Behavior::Creeper | Behavior::Snowman) {
+        } else if matches!(kind, Behavior::Animal | Behavior::Neutral | Behavior::Melee | Behavior::Archer | Behavior::Creeper | Behavior::Snowman | Behavior::Warden) {
             // Animals in love look for a partner (`BreedGoal`); their food in a player's hand
             // tempts them (`TemptGoal`).
             let mut busy = false;
@@ -1087,6 +1095,15 @@ impl Server {
         } else if matches!(kind, Behavior::Swimmer | Behavior::Flyer) && rng.gen_range(0..80) == 0 {
             let d = Vec3::new(rng.gen_range(-6.0..6.0), rng.gen_range(-2.0..2.0), rng.gen_range(-6.0..6.0));
             brain.look_at = Some(pos.add(d));
+        }
+
+        // `SPEED_MULTIPLIER_WHEN_FIGHTING` and `_WHEN_IDLE`.
+        if kind == Behavior::Warden {
+            brain.speed_factor = match brain.target {
+                Some(_) => 1.2,
+                None if brain.walk_target.is_some() => 0.7,
+                None => 0.5,
+            };
         }
 
         // Plan a path towards the goal (recomputed every few ticks while chasing).
@@ -1179,6 +1196,9 @@ impl Server {
         let name = e.info.name.clone();
         let knockback = e.info.attribute("attack_knockback").unwrap_or(0.0);
         let difficulty = self.difficulty as i32;
+        if name == super::warden::WARDEN {
+            self.warden_strikes(world, id);
+        }
         if self.hurt_entity(world, target, Damage::by("minecraft:mob_attack", id, pos), amount) {
             if knockback > 0.0 {
                 let (s, c) = ((yaw as f64).to_radians().sin(), -(yaw as f64).to_radians().cos());
@@ -1318,8 +1338,12 @@ impl Server {
 
     /// Ambient noises now and then (`Mob.baseTick`).
     fn mob_sounds(&mut self, world: usize, id: i32) {
-        let Some(e) = self.worlds[world].entities.get_mut(&id).filter(|e| !e.flags.silent) else { return };
-        let Some(sound) = e.info.ambient_sound.clone() else { return };
+        let Some(e) = self.worlds[world].entities.get_mut(&id).filter(|e| !e.flags.silent && !super::warden::shielded(e)) else { return };
+        let ambient = match e.mob().filter(|m| m.warden.is_some()) {
+            Some(m) => super::warden::ambient_sound(m),
+            None => e.info.ambient_sound.clone(),
+        };
+        let Some(sound) = ambient else { return };
         let pos = e.pos;
         let category = if e.info.category == "MONSTER" { category::HOSTILE } else { category::NEUTRAL };
         let Some(mob) = e.mob_mut() else { return };
@@ -1702,6 +1726,10 @@ impl Server {
             }
             if peaceful && info.category == "MONSTER" {
                 e.removed = true;
+                continue;
+            }
+            // A warden goes by digging, not by being left behind.
+            if super::warden::is_warden_mob(mob) {
                 continue;
             }
             let Some(nearest) = players.iter().map(|p| p.distance_squared(pos)).reduce(f64::min) else { continue };

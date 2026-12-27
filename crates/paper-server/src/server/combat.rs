@@ -363,6 +363,9 @@ impl Server {
         if self.worlds[world].entities.get(&id).is_some_and(|e| e.flags.invulnerable) && !damage.is("bypasses_invulnerability") && !by_creative {
             return false;
         }
+        if self.worlds[world].entities.get(&id).is_some_and(super::warden::shielded) && !damage.is("bypasses_invulnerability") {
+            return false;
+        }
         if self.worlds[world].entities.get(&id).is_some_and(|e| matches!(e.kind, EntityKind::Boat { .. })) {
             return self.hurt_boat(world, id, &damage, amount);
         }
@@ -515,6 +518,9 @@ impl Server {
             if let Some(attacker) = damage.attacker {
                 self.merchant_hurt(world, id, attacker);
             }
+        }
+        if !dead {
+            self.warden_hurt(world, id, &damage);
         }
         // Sculk hears the blow, made by whoever dealt it.
         self.game_event(world, "minecraft:entity_damage", pos, damage.attacker, None);

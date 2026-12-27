@@ -128,6 +128,8 @@ pub struct World {
     pub dragon_fight: Option<dragon_fight::DragonFight>,
     /// Sculk blocks with vibrations or spreading charge on the way (`server::sculk`).
     pub sculk_active: std::collections::BTreeSet<(i32, i32, i32)>,
+    /// The wardens that have had a turn, which hear vibrations (`server::warden`).
+    pub wardens: std::collections::BTreeSet<i32>,
     /// Network id of the world's clock in `minecraft:world_clock`, if it has one.
     pub clock: Option<i32>,
     /// Size of the synchronised biome registry.
@@ -373,6 +375,7 @@ impl World {
             trader_spawn_chance: 25,
             dragon_fight: None,
             sculk_active: Default::default(),
+            wardens: Default::default(),
             weather: Weather::default(),
             border: Border::default(),
             forced: HashSet::new(),

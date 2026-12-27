@@ -66,6 +66,7 @@ pub mod stats;
 pub mod dragon;
 mod dragon_respawn;
 pub mod sculk;
+pub mod warden;
 mod weather;
 mod farming;
 pub mod brewing;

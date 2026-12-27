@@ -244,6 +244,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
             c.insert("fuse", short(*fuse));
         }
         EntityKind::Mob(mob) => {
+            if let Some(w) = &mob.warden {
+                w.save(&mut c);
+            }
             let l = &mob.living;
             c.insert("Health", Tag::Float(l.health));
             c.insert("HurtTime", short(l.hurt_time));
@@ -531,6 +534,7 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                     brain.death_time = c.i32("DragonDeathTime").unwrap_or(0);
                     Box::new(brain)
                 }),
+                warden: (info.name == crate::server::warden::WARDEN).then(|| Box::new(crate::server::warden::WardenBrain::load(c))),
             }))
         }
         name if super::hanging::is_hanging(name) => EntityKind::Hanging(Box::new(hanging_from_nbt(name, c)?)),
@@ -657,6 +661,7 @@ mod tests {
             chest: None,
             strength: 3,
             dragon: None,
+            warden: None,
         };
         mob.living.health = 13.5;
         mob.equipment[5] = Slot::of(paper_data::items::id("minecraft:iron_helmet").unwrap() as i32, 1);

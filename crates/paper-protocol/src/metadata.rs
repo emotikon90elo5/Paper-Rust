@@ -45,6 +45,10 @@ pub mod pose {
     pub const SPIN_ATTACK: i32 = 4;
     pub const SNEAKING: i32 = 5;
     pub const DYING: i32 = 7;
+    pub const ROARING: i32 = 11;
+    pub const SNIFFING: i32 = 12;
+    pub const EMERGING: i32 = 13;
+    pub const DIGGING: i32 = 14;
 }
 
 fn type_id(name: &str) -> i32 {

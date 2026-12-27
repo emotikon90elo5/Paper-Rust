@@ -445,6 +445,8 @@ pub struct Mob {
     pub strength: i32,
     /// The ender dragon's phases, flight and parts.
     pub dragon: Option<Box<crate::server::dragon::DragonBrain>>,
+    /// Wardens: what they are doing and who they are angry at (see `server::warden`).
+    pub warden: Option<Box<crate::server::warden::WardenBrain>>,
 }
 
 /// The chest of a chest boat (`ContainerEntity`): its slots, and the loot table that fills
