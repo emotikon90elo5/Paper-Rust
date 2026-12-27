@@ -385,6 +385,7 @@ impl Server {
             self.remove_dead_entities(world);
             part(self, "entities/items");
             self.track_entities(world);
+            self.update_wither_bars(world);
             part(self, "entities/tracking");
         }
     }
@@ -1174,7 +1175,19 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                 }
             }
         }
+        EntityKind::Thrown { .. } if e.flags.dangerous => {
+            if let Some(i) = info.data_index("DATA_DANGEROUS") {
+                m = m.boolean(i, true);
+            }
+        }
         EntityKind::Mob(mob) => {
+            if let Some(w) = &mob.wither {
+                for (name, target) in ["DATA_TARGET_A", "DATA_TARGET_B", "DATA_TARGET_C"].into_iter().zip(w.targets) {
+                    if let Some(i) = info.data_index(name).filter(|_| target != 0 || !spawning) {
+                        m = m.varint(i, target);
+                    }
+                }
+            }
             if let Some(w) = &mob.warden {
                 m = super::warden::metadata(m, info, w, spawning);
             }

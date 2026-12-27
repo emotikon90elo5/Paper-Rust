@@ -425,6 +425,10 @@ impl Server {
         if matches!(&e.kind, EntityKind::Mob(m) if m.spawn_charge > 0) && !damage.is("bypasses_invulnerability") {
             return false;
         }
+        if e.info.name == super::wither::WITHER && !self.wither_takes(world, id, &damage) {
+            return false;
+        }
+        let Some(e) = self.worlds[world].entities.get(&id) else { return false };
         // Endermen dodge projectiles by teleporting away, and teleport away from most harm
         // that does not come from a mob or player (`EnderMan.hurtServer`).
         if e.info.name == super::endermen::ENDERMAN {
@@ -586,7 +590,10 @@ impl Server {
         } else {
             (Vec::new(), 0)
         };
-        let drops: Vec<Slot> = drops.into_iter().chain(chest).collect();
+        // The wither leaves a nether star (`WitherBoss.dropCustomDeathLoot`).
+        let wither = info.name == super::wither::WITHER;
+        let star = items::id("minecraft:nether_star").filter(|_| wither && self.worlds[world].rules.bool("mob_drops")).map(|i| Slot::of(i as i32, 1));
+        let drops: Vec<Slot> = drops.into_iter().chain(chest).chain(star).collect();
         // Plugin hook: EntityDeathEvent can cancel the death and change the drops.
         let Some((drops, xp)) = crate::plugins::events::on_entity_death(self, world, id, &damage, drops, xp) else {
             // A plugin cancelled the death: back to half a heart.
@@ -608,7 +615,15 @@ impl Server {
         for stack in drops {
             let mut rng = rand::thread_rng();
             let vel = Vec3::new(rng.gen_range(-0.1..0.1), 0.2, rng.gen_range(-0.1..0.1));
-            self.spawn_item(world, Vec3::new(pos.x, pos.y + 0.5, pos.z), stack, vel, 10);
+            let star = stack.0.as_ref().is_some_and(|s| items::get(s.item as u32).is_some_and(|i| i.name == "minecraft:nether_star"));
+            let item = self.spawn_item(world, Vec3::new(pos.x, pos.y + 0.5, pos.z), stack, vel, 10);
+            // The wither's star lies twice as long (`setExtendedLifetime`).
+            if let Some(e) = item.filter(|_| wither && star).and_then(|i| self.worlds[world].entities.get_mut(&i)) {
+                e.age = -6000;
+            }
+        }
+        if damage.attacker.is_some_and(|a| self.worlds[world].entities.get(&a).is_some_and(|a| a.info.name == super::wither::WITHER)) {
+            self.wither_rose(world, pos);
         }
         // Sculk hears it die; a catalyst near takes the experience it would give, killed by
         // a player or not, and then none drops (`SculkCatalystBlockEntity.CatalystListener`).
@@ -934,6 +949,7 @@ impl Server {
             _ => Some(s),
         });
         let mut affected: HashSet<(i32, i32, i32)> = HashSet::new();
+        let blue = source.and_then(|s| self.worlds[world].entities.get(&s)).is_some_and(|e| e.flags.dangerous);
         if destroy_blocks || fire {
             let w = &self.worlds[world];
             for j in 0..16 {
@@ -954,7 +970,11 @@ impl Server {
                             if !blocks::is_air(state) {
                                 let block = blocks::block_of_state(state);
                                 let fluid_resistance = if survival::fluid_of(state).is_some() { 100.0 } else { 0.0 };
-                                let resistance = block.blast_resistance.max(fluid_resistance);
+                                let mut resistance = block.blast_resistance.max(fluid_resistance);
+                                // A blue wither skull takes all but the hardest blocks easily.
+                                if blue && super::wither::destroys(state) {
+                                    resistance = resistance.min(0.8);
+                                }
                                 h -= (resistance + 0.3) * 0.3;
                                 if h > 0.0 && block.hardness >= 0.0 {
                                     affected.insert((x, y, z));

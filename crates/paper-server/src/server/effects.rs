@@ -98,6 +98,10 @@ impl Server {
             self.apply_instant(world, target, &info.name, effect.amplifier);
             return true;
         }
+        // No effect takes hold of a wither (`WitherBoss.addEffect`).
+        if self.worlds[world].entities.get(&target).is_some_and(|e| e.info.name == super::wither::WITHER) {
+            return false;
+        }
         let old = self.effect_of(world, target, effect.id);
         let action = if old.is_some() { "CHANGED" } else { "ADDED" };
         let replaces = old.as_ref().is_none_or(|old| old.replaced_by(&effect));

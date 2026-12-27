@@ -447,6 +447,8 @@ pub struct Mob {
     pub dragon: Option<Box<crate::server::dragon::DragonBrain>>,
     /// Wardens: what they are doing and who they are angry at (see `server::warden`).
     pub warden: Option<Box<crate::server::warden::WardenBrain>>,
+    /// Withers: what their heads are after (see `server::wither`).
+    pub wither: Option<Box<crate::server::wither::WitherBrain>>,
 }
 
 /// The chest of a chest boat (`ContainerEntity`): its slots, and the loot table that fills
@@ -614,6 +616,8 @@ pub struct EntityFlags {
     pub spawn_reason: Option<String>,
     /// A lightning bolt that only flashes and thunders (`LightningBolt.setVisualOnly`).
     pub visual_only: bool,
+    /// A wither skull that is blue (`WitherSkull.isDangerous`).
+    pub dangerous: bool,
 }
 
 /// What the saved form of an entity held beyond this server's own fields: whatever they do

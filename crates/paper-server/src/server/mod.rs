@@ -67,6 +67,7 @@ pub mod dragon;
 mod dragon_respawn;
 pub mod sculk;
 pub mod warden;
+pub mod wither;
 mod weather;
 mod farming;
 pub mod brewing;
