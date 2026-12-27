@@ -560,7 +560,7 @@ impl World {
             let mut loaded = storage.as_ref().and_then(|s| match s.load_chunk(p, min_y, height, has_skylight) {
                 Ok(chunk) => chunk,
                 Err(e) => {
-                    log::error!("Could not load chunk {},{}; generating it again: {e:#}", p.x, p.z);
+                    log::error!("Could not load chunk {},{}; new terrain takes its place: {e:#}", p.x, p.z);
                     None
                 }
             });

@@ -11,6 +11,10 @@
 //! the data this server models can move between it and vanilla or Paper. Data is not upgraded
 //! between Minecraft versions.
 //!
+//! What cannot be read is never written over: it stays in its region file as it is, and what
+//! takes its place in the game is kept apart, in `<world>/replacements/region` and
+//! `<world>/replacements/entities` (see [`WorldStorage::load_chunk`]).
+//!
 //! Reads run on worker threads. Writes go through one I/O thread ([`ChunkIo`]); until a chunk
 //! is on disk it stays in its world's pending table, which reads consult first, so a chunk
 //! that is unloaded and requested again straight away never comes back stale.
@@ -25,7 +29,7 @@ use flate2::Compression;
 use paper_data::blocks;
 use paper_nbt::{Compound, Tag};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -37,8 +41,22 @@ const MAX_NBT: usize = 64 * 1024 * 1024;
 /// Region files kept open per world.
 const MAX_OPEN_REGIONS: usize = 64;
 
+/// The oldest `DataVersion` read (Minecraft 1.18, which gave chunks their present layout).
+const OLDEST_DATA_VERSION: i32 = 2860;
+
 pub fn data_version() -> i32 {
     paper_data::DATA_VERSION as i32
+}
+
+/// Refuses data in the layout of another time: before 1.18 (or without a version, before
+/// 1.9) and, as Paper does, from a Minecraft newer than this server's.
+fn check_data_version(nbt: &Compound) -> Result<()> {
+    match nbt.i32("DataVersion") {
+        None => bail!("it has no DataVersion; worlds from before Minecraft 1.18 must be upgraded with vanilla or Paper first"),
+        Some(v) if v < OLDEST_DATA_VERSION => bail!("its DataVersion {v} is older than Minecraft 1.18 ({OLDEST_DATA_VERSION}); upgrade the world with vanilla or Paper first"),
+        Some(v) if v > data_version() => bail!("its DataVersion {v} is newer than this server's ({})", data_version()),
+        Some(_) => Ok(()),
+    }
 }
 
 // --- region files ------------------------------------------------------------------------
@@ -51,6 +69,9 @@ pub struct RegionFile {
     timestamps: Box<[u32; 1024]>,
     /// Which 4 KiB sectors are in use (the first two hold the header).
     used: Vec<bool>,
+    /// Chunks whose header entry points nowhere valid: they cannot be read, and the entry
+    /// stays as it is.
+    invalid: HashSet<usize>,
 }
 
 fn region_index(pos: ChunkPos) -> usize {
@@ -83,19 +104,19 @@ impl RegionFile {
         let mut used = vec![false; sectors];
         used[0] = true;
         used[1] = true;
-        for (i, entry) in offsets.iter_mut().enumerate() {
+        let mut invalid = HashSet::new();
+        for (i, entry) in offsets.iter().enumerate() {
             if *entry == 0 {
                 continue;
             }
             let (start, count) = ((*entry >> 8) as usize, (*entry & 0xFF) as usize);
             if start < 2 || count == 0 || start + count > sectors {
-                log::warn!("Region file {} has an invalid entry for chunk {}; ignoring it", path.display(), i);
-                *entry = 0;
-                continue;
+                invalid.insert(i);
             }
-            used[start..start + count].iter_mut().for_each(|u| *u = true);
+            // What there is of an invalid entry's sectors is left alone too.
+            used.iter_mut().skip(start).take(count).for_each(|u| *u = true);
         }
-        Ok(Some(RegionFile { path: path.to_owned(), file, offsets, timestamps, used }))
+        Ok(Some(RegionFile { path: path.to_owned(), file, offsets, timestamps, used, invalid }))
     }
 
     fn external_path(&self, pos: ChunkPos) -> PathBuf {
@@ -114,13 +135,16 @@ impl RegionFile {
             return Ok(None);
         }
         let (start, count) = ((entry >> 8) as usize, (entry & 0xFF) as usize);
+        if self.invalid.contains(&region_index(pos)) {
+            bail!("the header of {} has an invalid entry for chunk {},{} (sector {start}, {count} long)", self.path.display(), pos.x, pos.z);
+        }
         let mut head = [0u8; 5];
         self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
         self.file.read_exact(&mut head)?;
         let length = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
         let kind = head[4];
         if length == 0 {
-            return Ok(None);
+            bail!("chunk {},{} has an entry but no data", pos.x, pos.z);
         }
         let compressed = if kind & 0x80 != 0 {
             std::fs::read(self.external_path(pos)).with_context(|| format!("reading the external data of chunk {},{}", pos.x, pos.z))?
@@ -137,6 +161,9 @@ impl RegionFile {
 
     /// Writes (or replaces) a chunk's NBT, zlib-compressed.
     pub fn write(&mut self, pos: ChunkPos, nbt: &[u8]) -> Result<()> {
+        if self.invalid.contains(&region_index(pos)) {
+            bail!("chunk {},{} has an invalid entry in {}, which is not written over", pos.x, pos.z, self.path.display());
+        }
         let mut encoder = ZlibEncoder::new(Vec::with_capacity(nbt.len() / 4), Compression::default());
         encoder.write_all(nbt)?;
         let compressed = encoder.finish()?;
@@ -478,13 +505,14 @@ fn status_name(status: GenStatus) -> &'static str {
 
 /// A saved `Status` as far as this server continues from it; `None` for chunks saved
 /// before their terrain was complete (they are generated again).
-fn parse_status(name: &str) -> Option<GenStatus> {
-    Some(match name.trim_start_matches("minecraft:") {
-        "full" | "light" | "spawn" => GenStatus::Full,
+fn parse_status(name: &str) -> Result<Option<GenStatus>> {
+    Ok(Some(match name.trim_start_matches("minecraft:") {
+        "full" | "light" | "spawn" | "heightmaps" => GenStatus::Full,
         "features" | "initialize_light" => GenStatus::Decorated,
         "carvers" => GenStatus::Terrain,
-        _ => return None,
-    })
+        "empty" | "structure_starts" | "structure_references" | "biomes" | "noise" | "surface" | "liquid_carvers" => return Ok(None),
+        other => bail!("unknown chunk status {other}"),
+    }))
 }
 
 /// Worldgen heightmaps (`ProtoChunk` layout: highest y per `x * 16 + z`) in vanilla's
@@ -585,9 +613,11 @@ pub fn chunk_to_nbt(save: &SaveChunk) -> Compound {
 
 /// Reads a chunk saved by this server, vanilla or Paper. Unfinished chunks come back with
 /// their `status`; `None` for chunks saved before their terrain was complete (they are
-/// generated again).
+/// generated again). Chunks of a version whose layout this server does not read are errors.
 pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, has_skylight: bool) -> Result<Option<Chunk>> {
-    let Some(status) = parse_status(nbt.string("Status").unwrap_or("minecraft:full")) else { return Ok(None) };
+    check_data_version(nbt)?;
+    let Some(status) = parse_status(nbt.string("Status").unwrap_or("minecraft:full"))? else { return Ok(None) };
+    let sections = nbt.list("sections").ok_or_else(|| anyhow!("the chunk has no sections"))?;
     if let (Some(x), Some(z)) = (nbt.i32("xPos"), nbt.i32("zPos")) {
         if (x, z) != (pos.x, pos.z) {
             bail!("chunk {},{} is stored where {},{} belongs", x, z, pos.x, pos.z);
@@ -601,7 +631,7 @@ pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, ha
     let count = chunk.sections.len() as i32;
     let mut unknown = 0usize;
     let mut sky_present = vec![false; chunk.sky_light.len()];
-    for tag in nbt.list("sections").unwrap_or(&[]) {
+    for tag in sections {
         let Some(c) = tag.as_compound() else { continue };
         let y = c.i32("Y").ok_or_else(|| anyhow!("section without Y"))?;
         let light_index = y - (min_section - 1);
@@ -967,6 +997,65 @@ impl ChunkIo {
 
 // --- one world's files ---------------------------------------------------------------------
 
+/// A directory of region files and those of them that are open.
+struct RegionDir {
+    dir: PathBuf,
+    open: Mutex<HashMap<(i32, i32), Arc<Mutex<RegionFile>>>>,
+}
+
+impl RegionDir {
+    fn new(dir: PathBuf) -> Self {
+        RegionDir { dir, open: Mutex::new(HashMap::new()) }
+    }
+
+    /// The region file of a chunk; `None` if it does not exist and `create` is false.
+    fn region(&self, pos: ChunkPos, create: bool) -> Result<Option<Arc<Mutex<RegionFile>>>> {
+        let key = (pos.x >> 5, pos.z >> 5);
+        let mut regions = self.open.lock();
+        if let Some(region) = regions.get(&key) {
+            return Ok(Some(region.clone()));
+        }
+        if create {
+            std::fs::create_dir_all(&self.dir).with_context(|| format!("creating {}", self.dir.display()))?;
+        }
+        let path = self.dir.join(format!("r.{}.{}.mca", key.0, key.1));
+        let Some(file) = RegionFile::open(&path, create)? else { return Ok(None) };
+        if regions.len() >= MAX_OPEN_REGIONS {
+            // Close an arbitrary region; any one in use stays alive through its Arc.
+            if let Some(k) = regions.keys().next().copied() {
+                regions.remove(&k);
+            }
+        }
+        let region = Arc::new(Mutex::new(file));
+        regions.insert(key, region.clone());
+        Ok(Some(region))
+    }
+
+    /// The NBT saved for a chunk, if there is any.
+    fn read(&self, pos: ChunkPos) -> Result<Option<Compound>> {
+        let Some(region) = self.region(pos, false)? else { return Ok(None) };
+        let Some(bytes) = region.lock().read(pos)? else { return Ok(None) };
+        Ok(Some(paper_nbt::read_named(&mut bytes.as_slice(), MAX_NBT).context("parsing its NBT")?.1))
+    }
+}
+
+/// Where a chunk (or its entity list) that could not be read is kept from then on. The
+/// original is not touched again.
+#[derive(Clone, Copy, PartialEq)]
+enum Instead {
+    /// Under `replacements`.
+    Replacement,
+    /// Nowhere: the replacement cannot be read either. Neither is written over.
+    Nowhere,
+}
+
+/// The positions found unreadable since the world was opened.
+#[derive(Default)]
+struct Unreadable {
+    chunks: HashMap<ChunkPos, Instead>,
+    entities: HashMap<ChunkPos, Instead>,
+}
+
 /// The files of one world: regions, `level.dat`, player data.
 ///
 /// Like CraftBukkit, every world has its own folder with a `level.dat`; the Nether and the
@@ -977,8 +1066,12 @@ pub struct WorldStorage {
     /// Where regions (and other per-dimension data) live: `dir` or `dir/DIM-1`, `dir/DIM1`.
     pub dimension_dir: PathBuf,
     io: ChunkIo,
-    regions: Mutex<HashMap<(i32, i32), Arc<Mutex<RegionFile>>>>,
-    entity_regions: Mutex<HashMap<(i32, i32), Arc<Mutex<RegionFile>>>>,
+    regions: RegionDir,
+    entity_regions: RegionDir,
+    /// What took the place of chunks and entity lists that could not be read.
+    replaced_regions: RegionDir,
+    replaced_entity_regions: RegionDir,
+    unreadable: Mutex<Unreadable>,
     /// Entity chunks queued for writing.
     pending_entities: Mutex<HashMap<ChunkPos, Arc<Compound>>>,
     /// Chunks queued for writing, by position; the newest version of each.
@@ -1013,10 +1106,13 @@ impl WorldStorage {
         lock.write_all("☃".as_bytes())?;
         Ok(Arc::new(WorldStorage {
             dir: dir.to_owned(),
-            dimension_dir,
             io,
-            regions: Mutex::new(HashMap::new()),
-            entity_regions: Mutex::new(HashMap::new()),
+            regions: RegionDir::new(dimension_dir.join("region")),
+            entity_regions: RegionDir::new(dimension_dir.join("entities")),
+            replaced_regions: RegionDir::new(dimension_dir.join("replacements").join("region")),
+            replaced_entity_regions: RegionDir::new(dimension_dir.join("replacements").join("entities")),
+            unreadable: Default::default(),
+            dimension_dir,
             pending_entities: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             pending_players: Mutex::new(HashMap::new()),
@@ -1029,53 +1125,42 @@ impl WorldStorage {
         &self.io
     }
 
-    fn region(&self, pos: ChunkPos, create: bool) -> Result<Option<Arc<Mutex<RegionFile>>>> {
-        Self::open_region(&self.regions, &self.dimension_dir.join("region"), pos, create)
-    }
-
-    fn entity_region(&self, pos: ChunkPos, create: bool) -> Result<Option<Arc<Mutex<RegionFile>>>> {
-        Self::open_region(&self.entity_regions, &self.dimension_dir.join("entities"), pos, create)
-    }
-
-    fn open_region(regions: &Mutex<HashMap<(i32, i32), Arc<Mutex<RegionFile>>>>, dir: &Path, pos: ChunkPos, create: bool) -> Result<Option<Arc<Mutex<RegionFile>>>> {
-        let key = (pos.x >> 5, pos.z >> 5);
-        let mut regions = regions.lock();
-        if let Some(region) = regions.get(&key) {
-            return Ok(Some(region.clone()));
-        }
-        if create {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let path = dir.join(format!("r.{}.{}.mca", key.0, key.1));
-        let Some(file) = RegionFile::open(&path, create)? else { return Ok(None) };
-        if regions.len() >= MAX_OPEN_REGIONS {
-            // Close an arbitrary region; any one in use stays alive through its Arc.
-            if let Some(k) = regions.keys().next().copied() {
-                regions.remove(&k);
-            }
-        }
-        let region = Arc::new(Mutex::new(file));
-        regions.insert(key, region.clone());
-        Ok(Some(region))
-    }
-
     /// Whether a chunk was saved (or is waiting to be), without reading it.
     pub fn has_chunk(&self, pos: ChunkPos) -> bool {
         if self.pending.lock().contains_key(&pos) {
             return true;
         }
-        matches!(self.region(pos, false), Ok(Some(region)) if region.lock().has(pos))
+        matches!(self.regions.region(pos, false), Ok(Some(region)) if region.lock().has(pos))
     }
 
     /// Loads a chunk: from the queue of unwritten chunks, else from its region file.
+    ///
+    /// A chunk that cannot be read stays on disk as it is, for whoever can repair it. Its
+    /// place is taken by the replacement saved for it under `replacements`, or `None`: newly
+    /// generated terrain, which is then saved there. Once the chunk can be read again (after a
+    /// restart), it is back and the replacement is no longer used. An error means that the
+    /// replacement cannot be read either; nothing is saved for the chunk then.
     pub fn load_chunk(&self, pos: ChunkPos, min_y: i32, height: i32, has_skylight: bool) -> Result<Option<Chunk>> {
         if let Some(pending) = self.pending.lock().get(&pos).cloned() {
             return Ok(Some(pending.to_chunk()));
         }
-        let Some(region) = self.region(pos, false)? else { return Ok(None) };
-        let Some(bytes) = region.lock().read(pos)? else { return Ok(None) };
-        let (_, nbt) = paper_nbt::read_named(&mut bytes.as_slice(), MAX_NBT).with_context(|| format!("parsing chunk {},{}", pos.x, pos.z))?;
-        chunk_from_nbt(&nbt, pos, min_y, height, has_skylight)
+        let parse = |nbt: Option<Compound>| nbt.map_or(Ok(None), |nbt| chunk_from_nbt(&nbt, pos, min_y, height, has_skylight));
+        let known = self.unreadable.lock().chunks.get(&pos).copied();
+        if known.is_none() {
+            match self.regions.read(pos).and_then(parse) {
+                Ok(chunk) => return Ok(chunk),
+                Err(e) => log::error!(
+                    "Chunk {},{} of {} could not be read and is left on disk as it is: {e:#}. New terrain takes its place, kept in {}",
+                    pos.x,
+                    pos.z,
+                    self.dimension_dir.display(),
+                    self.replaced_regions.dir.display()
+                ),
+            }
+        }
+        let replacement = self.replaced_regions.read(pos).and_then(parse);
+        self.unreadable.lock().chunks.insert(pos, if replacement.is_ok() { Instead::Replacement } else { Instead::Nowhere });
+        replacement.context("its replacement cannot be read either; what is built there will not be saved")
     }
 
     /// The `structures` compound a chunk was saved with, if the chunk was saved.
@@ -1083,14 +1168,17 @@ impl WorldStorage {
         if let Some(pending) = self.pending.lock().get(&pos) {
             return Ok(pending.structures.clone());
         }
-        let Some(region) = self.region(pos, false)? else { return Ok(None) };
-        let Some(bytes) = region.lock().read(pos)? else { return Ok(None) };
-        let (_, nbt) = paper_nbt::read_named(&mut bytes.as_slice(), MAX_NBT).with_context(|| format!("parsing chunk {},{}", pos.x, pos.z))?;
+        let replaced = self.unreadable.lock().chunks.contains_key(&pos);
+        let Some(nbt) = if replaced { &self.replaced_regions } else { &self.regions }.read(pos)? else { return Ok(None) };
+        check_data_version(&nbt)?;
         Ok(nbt.compound("structures").cloned())
     }
 
     /// Queues a chunk for writing.
     pub fn save_chunk(self: &Arc<Self>, chunk: SaveChunk) {
+        if self.unreadable.lock().chunks.get(&chunk.snapshot.pos) == Some(&Instead::Nowhere) {
+            return;
+        }
         let chunk = Arc::new(chunk);
         self.pending.lock().insert(chunk.snapshot.pos, chunk.clone());
         let _ = self.io.tx.send(IoJob::Chunk(self.clone(), chunk));
@@ -1099,27 +1187,54 @@ impl WorldStorage {
     fn write_chunk(&self, chunk: &SaveChunk) -> Result<()> {
         let mut nbt = Vec::with_capacity(64 * 1024);
         paper_nbt::write_named(&mut nbt, "", &chunk_to_nbt(chunk));
-        let region = self.region(chunk.snapshot.pos, true)?.expect("created");
+        let replaced = self.unreadable.lock().chunks.contains_key(&chunk.snapshot.pos);
+        let region = if replaced { &self.replaced_regions } else { &self.regions }.region(chunk.snapshot.pos, true)?.expect("created");
         let mut region = region.lock();
         region.write(chunk.snapshot.pos, &nbt)
     }
 
+    /// Where the entity list of a chunk is kept if not in its own place: with a chunk that
+    /// could not be read its entities stay on disk too.
+    fn entities_instead(&self, pos: ChunkPos) -> Option<Instead> {
+        let unreadable = self.unreadable.lock();
+        unreadable.entities.get(&pos).or_else(|| unreadable.chunks.get(&pos)).copied()
+    }
+
     /// The saved entities of a chunk (the `Entities` list), from the write queue or the
-    /// entity region file.
+    /// entity region file. A list that cannot be read stays on disk as it is and is replaced
+    /// as chunks are (see [`Self::load_chunk`]), by an empty one at first.
     pub fn load_entities(&self, pos: ChunkPos) -> Result<Vec<Compound>> {
-        let root = match self.pending_entities.lock().get(&pos).cloned() {
-            Some(pending) => (*pending).clone(),
-            None => {
-                let Some(region) = self.entity_region(pos, false)? else { return Ok(Vec::new()) };
-                let Some(bytes) = region.lock().read(pos)? else { return Ok(Vec::new()) };
-                paper_nbt::read_named(&mut bytes.as_slice(), MAX_NBT).with_context(|| format!("parsing the entities of chunk {},{}", pos.x, pos.z))?.1
-            }
+        let list = |root: Option<Compound>| -> Result<Vec<Compound>> {
+            let Some(root) = root else { return Ok(Vec::new()) };
+            check_data_version(&root)?;
+            let entities = root.list("Entities").ok_or_else(|| anyhow!("there is no list of entities"))?;
+            Ok(entities.iter().filter_map(|t| t.as_compound().cloned()).collect())
         };
-        Ok(root.list("Entities").unwrap_or(&[]).iter().filter_map(|t| t.as_compound().cloned()).collect())
+        if let Some(pending) = self.pending_entities.lock().get(&pos).cloned() {
+            return list(Some((*pending).clone()));
+        }
+        if self.entities_instead(pos).is_none() {
+            match self.entity_regions.read(pos).and_then(list) {
+                Ok(entities) => return Ok(entities),
+                Err(e) => log::error!(
+                    "The entities of chunk {},{} of {} could not be read and are left on disk as they are: {e:#}. The chunk starts without them; its entities are now kept in {}",
+                    pos.x,
+                    pos.z,
+                    self.dimension_dir.display(),
+                    self.replaced_entity_regions.dir.display()
+                ),
+            }
+        }
+        let replacement = self.replaced_entity_regions.read(pos).and_then(list);
+        self.unreadable.lock().entities.insert(pos, if replacement.is_ok() { Instead::Replacement } else { Instead::Nowhere });
+        replacement.context("their replacement cannot be read either; entities there will not be saved")
     }
 
     /// Queues the entities of a chunk for writing (vanilla's entity chunk layout).
     pub fn save_entities(self: &Arc<Self>, pos: ChunkPos, entities: Vec<Compound>) {
+        if self.entities_instead(pos) == Some(Instead::Nowhere) {
+            return;
+        }
         let root = Compound::new()
             .with("DataVersion", Tag::Int(data_version()))
             .with("Position", Tag::IntArray(vec![pos.x, pos.z]))
@@ -1132,21 +1247,19 @@ impl WorldStorage {
     fn write_entities(&self, pos: ChunkPos, root: &Compound) -> Result<()> {
         let mut nbt = Vec::with_capacity(4 * 1024);
         paper_nbt::write_named(&mut nbt, "", root);
-        let region = self.entity_region(pos, true)?.expect("created");
+        let replaced = self.entities_instead(pos).is_some();
+        let region = if replaced { &self.replaced_entity_regions } else { &self.entity_regions }.region(pos, true)?.expect("created");
         let mut region = region.lock();
         region.write(pos, &nbt)
     }
 
     /// Flushes region files to the disk (after [`ChunkIo::flush`]).
     pub fn sync(&self) {
-        for region in self.entity_regions.lock().values() {
-            if let Err(e) = region.lock().sync() {
-                log::warn!("Could not sync an entity region file of {}: {e}", self.dir.display());
-            }
-        }
-        for region in self.regions.lock().values() {
-            if let Err(e) = region.lock().sync() {
-                log::warn!("Could not sync a region file of {}: {e}", self.dir.display());
+        for regions in [&self.entity_regions, &self.regions, &self.replaced_entity_regions, &self.replaced_regions] {
+            for region in regions.open.lock().values() {
+                if let Err(e) = region.lock().sync() {
+                    log::warn!("Could not sync a region file in {}: {e}", regions.dir.display());
+                }
             }
         }
     }
@@ -1385,5 +1498,127 @@ mod tests {
         drop(storage);
         assert!(WorldStorage::open(&dir, io).is_ok(), "the lock is released with the storage");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flat chunk with one block of `block`, for saving.
+    fn marked_chunk(pos: ChunkPos, block: &str) -> SaveChunk {
+        let mut chunk = FlatGenerator::new(-64).generate(pos, -64, 384);
+        chunk.set_block(3, -50, 3, blocks::default_state(block).unwrap()).unwrap();
+        SaveChunk::full(&chunk, true, 0)
+    }
+
+    fn mark_of(storage: &WorldStorage, pos: ChunkPos) -> Option<&'static str> {
+        storage.load_chunk(pos, -64, 384, true).unwrap().map(|c| blocks::block_of_state(c.get_block(3, -50, 3)).name)
+    }
+
+    /// The byte offset of a chunk's sectors in its region file.
+    fn data_offset(file: &[u8], pos: ChunkPos) -> usize {
+        let at = region_index(pos) * 4;
+        (u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) >> 8) as usize * SECTOR
+    }
+
+    #[test]
+    fn chunks_that_cannot_be_read_are_kept_and_replaced() {
+        let dir = temp_dir("unreadable");
+        let path = dir.join("region/r.0.0.mca");
+        let (garbled, lost, fine) = (ChunkPos::new(1, 1), ChunkPos::new(2, 2), ChunkPos::new(3, 3));
+        let entity = |name: &str| vec![Compound::new().with("id", Tag::String(name.into()))];
+        {
+            let io = ChunkIo::start();
+            let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+            for pos in [garbled, lost, fine] {
+                storage.save_chunk(marked_chunk(pos, "minecraft:gold_block"));
+                storage.save_entities(pos, entity("minecraft:cow"));
+            }
+            io.flush();
+        }
+        // One chunk's data is garbled, another's header entry points past the end.
+        let intact = std::fs::read(&path).unwrap();
+        let mut broken = intact.clone();
+        let at = data_offset(&broken, garbled);
+        broken[at + 20..at + 60].fill(0xAA);
+        let entry = region_index(lost) * 4;
+        broken[entry..entry + 4].copy_from_slice(&0x00FF_FF01u32.to_be_bytes());
+        std::fs::write(&path, &broken).unwrap();
+        let entities = std::fs::read(dir.join("entities/r.0.0.mca")).unwrap();
+
+        for run in 0..2 {
+            let io = ChunkIo::start();
+            let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+            for pos in [garbled, lost] {
+                assert!(storage.has_chunk(pos));
+                if run == 0 {
+                    assert_eq!(mark_of(&storage, pos), None, "generated anew");
+                    storage.save_chunk(marked_chunk(pos, "minecraft:stone"));
+                    // Nor are the entities of the chunk that is not there written over.
+                    storage.save_entities(pos, entity("minecraft:pig"));
+                    io.flush();
+                }
+                assert_eq!(mark_of(&storage, pos), Some("minecraft:stone"), "the replacement, run {run}");
+                assert_eq!(storage.load_entities(pos).unwrap(), entity("minecraft:pig"));
+            }
+            assert_eq!(mark_of(&storage, fine), Some("minecraft:gold_block"));
+            assert!(std::fs::read(&path).unwrap() == broken, "the region file is as it was");
+            assert!(std::fs::read(dir.join("entities/r.0.0.mca")).unwrap() == entities);
+        }
+
+        // Repaired, the original is back.
+        std::fs::write(&path, &intact).unwrap();
+        let storage = WorldStorage::open(&dir, ChunkIo::start()).unwrap();
+        assert_eq!(mark_of(&storage, garbled), Some("minecraft:gold_block"));
+        assert_eq!(storage.load_entities(garbled).unwrap(), entity("minecraft:cow"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entity_lists_that_cannot_be_read_are_kept_and_replaced() {
+        let dir = temp_dir("unreadable-entities");
+        let path = dir.join("entities/r.0.0.mca");
+        let pos = ChunkPos::new(4, 5);
+        let entity = |name: &str| vec![Compound::new().with("id", Tag::String(name.into()))];
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        storage.save_chunk(marked_chunk(pos, "minecraft:gold_block"));
+        storage.save_entities(pos, entity("minecraft:cow"));
+        io.flush();
+        drop(storage);
+        let mut broken = std::fs::read(&path).unwrap();
+        let at = data_offset(&broken, pos);
+        broken[at + 5..at + 30].fill(0xAA);
+        std::fs::write(&path, &broken).unwrap();
+
+        let storage = WorldStorage::open(&dir, io.clone()).unwrap();
+        assert_eq!(mark_of(&storage, pos), Some("minecraft:gold_block"), "the chunk itself is fine");
+        assert!(storage.load_entities(pos).unwrap().is_empty());
+        storage.save_entities(pos, entity("minecraft:pig"));
+        io.flush();
+        assert_eq!(storage.load_entities(pos).unwrap(), entity("minecraft:pig"));
+        assert!(std::fs::read(&path).unwrap() == broken, "the entity file is as it was");
+        // The chunk is still saved in its own place.
+        storage.save_chunk(marked_chunk(pos, "minecraft:stone"));
+        io.flush();
+        assert!(!dir.join("replacements/region").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_of_other_versions_are_errors() {
+        let pos = ChunkPos::new(0, 0);
+        let nbt = chunk_to_nbt(&marked_chunk(pos, "minecraft:stone"));
+        let load = |nbt: &Compound| chunk_from_nbt(nbt, pos, -64, 384, true);
+        let version = |v: i32| nbt.clone().with("DataVersion", Tag::Int(v));
+        assert!(load(&nbt).unwrap().is_some());
+        assert!(load(&version(OLDEST_DATA_VERSION)).unwrap().is_some());
+        // Minecraft 1.17.1, 1.12.2, and one to come.
+        for v in [2730, 1343, data_version() + 1] {
+            assert!(load(&version(v)).is_err(), "DataVersion {v}");
+        }
+        for key in ["DataVersion", "sections"] {
+            let mut without = nbt.clone();
+            without.remove(key);
+            assert!(load(&without).is_err(), "without {key}");
+        }
+        assert!(load(&nbt.clone().with("Status", Tag::String("minecraft:noise".into()))).unwrap().is_none(), "terrain not complete: generated again");
+        assert!(load(&nbt.clone().with("Status", Tag::String("minecraft:later".into()))).is_err());
     }
 }
