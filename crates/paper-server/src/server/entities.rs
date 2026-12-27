@@ -1193,6 +1193,18 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                     }
                 }
             }
+            if let Some(z) = &mob.zombie {
+                m = super::zombie_villagers::metadata(m, info, z, spawning);
+            }
+            // A villager in bed (`Pose.SLEEPING`, `SLEEPING_POS_ID`).
+            if let Some(merchant) = mob.merchant.as_deref().filter(|_| info.name == "minecraft:villager") {
+                let bed = merchant.life.sleeping;
+                if bed.is_some() || !spawning {
+                    let pose = paper_protocol::metadata::pose::STANDING;
+                    let sleeping = paper_protocol::metadata::pose::SLEEPING;
+                    m = m.pose(paper_protocol::metadata::index::POSE, if bed.is_some() { sleeping } else { pose }).optional_block_pos(14, bed);
+                }
+            }
             if let Some(w) = &mob.warden {
                 m = super::warden::metadata(m, info, w, spawning);
             }

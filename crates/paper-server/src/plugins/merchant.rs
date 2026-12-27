@@ -196,6 +196,30 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             let amount = args.i32("amount").unwrap_or(1).max(0) as usize;
             Ok(bmap! { "changed" => server.add_trades(world, id, amount) })
         }
+        "villager.sleep" => {
+            let (world, id) = entity_arg(server, args)?;
+            let at = |k| args.i32(k).ok_or_else(|| anyhow!("missing {k}"));
+            let pos = paper_protocol::codec::BlockPos::new(at("x")?, at("y")?, at("z")?);
+            if !server.start_villager_sleeping(world, id, pos) {
+                bail!("there is no bed head at {} {} {}", pos.x, pos.y, pos.z);
+            }
+            Ok(Value::Null)
+        }
+        "villager.wakeup" => {
+            let (world, id) = entity_arg(server, args)?;
+            server.stop_villager_sleeping(world, id);
+            Ok(Value::Null)
+        }
+        "villager.zombify" => {
+            let (world, id) = entity_arg(server, args)?;
+            Ok(match server.zombify(world, id) {
+                Some(new) => match server.worlds[world].entities.get(&new) {
+                    Some(e) => bmap! { "entity" => new as i64, "value" => super::entity::entity_value(server, world, e) },
+                    None => Value::Null,
+                },
+                None => Value::Null,
+            })
+        }
         "villager.shake_head" => {
             let (world, id) = entity_arg(server, args)?;
             server.set_unhappy(world, id);

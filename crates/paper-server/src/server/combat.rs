@@ -549,6 +549,10 @@ impl Server {
     /// A mob died: death animation, sound, loot and experience.
     pub(crate) fn kill_mob(&mut self, world: usize, id: i32, damage: Damage) {
         let tick = self.tick;
+        // A zombie's kill may rise again instead of dying.
+        if self.infect(world, id, &damage) {
+            return;
+        }
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let (info, pos) = (e.info, e.pos);
         let Some(mob) = e.mob() else { return };

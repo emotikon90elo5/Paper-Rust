@@ -348,6 +348,8 @@ impl Server {
             }
             return None;
         }
+        // A villager struck in bed leaves it free.
+        self.stop_villager_sleeping(world, id);
         if let Some(e) = self.worlds[world].entities.get_mut(&id) {
             e.removed = true;
         }

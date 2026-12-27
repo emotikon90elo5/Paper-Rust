@@ -81,6 +81,20 @@ impl Server {
         let explodes = rule.destroy_on_use;
         let (dx, dz) = facing_offset(blocks::property(state, "facing").unwrap_or("north"));
         let foot = head.offset(-dx, 0, -dz);
+        // A villager in it is turned out; a bed nobody lies in is not held.
+        if !explodes && blocks::property(state, "occupied") == Some("true") {
+            if self.kick_villager_out_of_bed(world, head) {
+                return true;
+            }
+            if !self.players.values().any(|p| p.world == world && p.sleeping == Some(head)) {
+                if let Some(free) = blocks::with_property(state, "occupied", "false") {
+                    self.set_block_and_update(world, head, free);
+                    return true;
+                }
+            }
+        }
+        let Some(p) = self.players.get(&id) else { return true };
+        let w = &self.worlds[world];
         if blocks::property(state, "occupied") == Some("true") {
             if explodes {
                 self.explode_bed(world, head, foot);

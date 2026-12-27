@@ -96,6 +96,12 @@ pub enum SpawnReason {
     Lightning,
     /// A parrot getting off a shoulder.
     Shoulder,
+    /// A villager a zombie killed, risen again.
+    Infection,
+    /// A zombie villager cured.
+    Cured,
+    /// An iron golem villagers called.
+    VillageDefense,
 }
 
 impl SpawnReason {
@@ -117,6 +123,9 @@ impl SpawnReason {
             SpawnReason::Hatched => "EGG",
             SpawnReason::Lightning => "LIGHTNING",
             SpawnReason::Shoulder => "SHOULDER_ENTITY",
+            SpawnReason::Infection => "INFECTION",
+            SpawnReason::Cured => "CURED",
+            SpawnReason::VillageDefense => "VILLAGE_DEFENSE",
         }
     }
 }
@@ -500,6 +509,7 @@ impl Server {
             love_cause: None,
             egg_time: rng.gen_range(6000..12000),
             merchant: None,
+            zombie: None,
             carried: None,
             creepy: false,
             stared_at: false,
@@ -557,6 +567,7 @@ impl Server {
             mob.variant = v;
         }
         self.init_merchant(world, &name, pos, &mut mob, reason);
+        self.init_zombie_villager(world, &name, pos, &mut mob);
         super::riding::randomize_horse(&name, &mut mob, &mut rng);
         let mut e = Entity::new(if info.name == super::dragon::DRAGON { self.reserve_entity_ids(9) } else { self.next_entity_id() }, info, pos, EntityKind::Mob(Box::new(mob)));
         e.yaw = rng.gen_range(0.0..360.0);
@@ -594,6 +605,10 @@ impl Server {
             self.snow_golem_step(world, id);
         }
         self.tick_animal(world, id);
+        // A villager in bed neither thinks nor moves.
+        if self.worlds[world].entities.get(&id).is_some_and(|e| e.mob().and_then(|m| m.merchant.as_deref()).is_some_and(|m| m.life.sleeping.is_some())) {
+            return;
+        }
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let (name, riding, sitting) = (e.info.name.clone(), e.vehicle.is_some(), e.mob().is_some_and(|m| m.sitting));
         // Without AI it stands where it is, without even falling; an unaware mob is still
@@ -837,12 +852,21 @@ impl Server {
                 }
             }
         }
+        // Zombies go for villagers when there is no player to chase.
+        if brain.target.is_none() && found_target.is_none() && difficulty != Difficulty::Peaceful && super::zombie_villagers::infects(&info.name) && rng.gen_range(0..10) == 0 {
+            if let Some(t) = self.village_prey(world, eye, follow) {
+                brain.target = Some(t);
+                brain.path.clear();
+            }
+        }
         // Snow golems go for monsters in sight (`NearestAttackableTargetGoal` for `Enemy`).
-        if kind == Behavior::Snowman && brain.target.is_none() && rng.gen_range(0..10) == 0 {
+        // (Iron golems too, but creepers.)
+        let golem = info.name == "minecraft:iron_golem";
+        if (kind == Behavior::Snowman || golem) && brain.target.is_none() && rng.gen_range(0..10) == 0 {
             let area = Aabb::new(Vec3::new(pos.x - follow, pos.y - 4.0, pos.z - follow), Vec3::new(pos.x + follow, pos.y + 4.0, pos.z + follow));
             let mut best: Option<(f64, i32)> = None;
             for other in w.entities_in(&area) {
-                let Some(o) = w.entities.get(&other).filter(|o| other != id && o.is_alive() && o.info.category == "MONSTER" && o.mob().is_some()) else { continue };
+                let Some(o) = w.entities.get(&other).filter(|o| other != id && o.is_alive() && o.info.category == "MONSTER" && o.mob().is_some() && !(golem && o.info.name == "minecraft:creeper")) else { continue };
                 let d = o.pos.distance_squared(pos);
                 if d > follow * follow || super::combat::clip_blocks(w, eye, o.eye_pos()).is_some() {
                     continue;
@@ -1743,7 +1767,8 @@ impl Server {
                 e.removed |= peaceful;
                 continue;
             }
-            if mob.persistent || info.category == "CREATURE" || info.category == "MISC" {
+            // (A zombie villager that traded or is being cured stays.)
+            if mob.persistent || info.category == "CREATURE" || info.category == "MISC" || mob.zombie.as_ref().is_some_and(|z| z.data.xp > 0 || z.conversion.is_some()) {
                 continue;
             }
             if peaceful && info.category == "MONSTER" {

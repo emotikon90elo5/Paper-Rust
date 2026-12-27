@@ -293,6 +293,40 @@ pub struct Merchant {
     pub last_traded: Option<Uuid>,
     /// Wandering traders: ticks until they leave (0 = stay).
     pub despawn_delay: i32,
+    /// A villager's home, food and what it is doing (see `server::village`).
+    pub life: Life,
+}
+
+/// A villager's life besides trading (see `server::village`). Times are the world's age.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Life {
+    /// What it carries (at most [`Life::SLOTS`] stacks), and the food points it has eaten.
+    pub inventory: Vec<ItemStack>,
+    pub food: i32,
+    /// The head of its bed, and the bell it meets others at.
+    pub home: Option<BlockPos>,
+    pub meeting: Option<BlockPos>,
+    /// The head of the bed it lies in.
+    pub sleeping: Option<BlockPos>,
+    pub last_slept: Option<i64>,
+    pub last_woken: Option<i64>,
+    /// Until when it knows of an iron golem near.
+    pub golem_seen_until: i64,
+    pub last_gossip: Option<i64>,
+    /// The villager it is courting, and when the child is due.
+    pub mate: Option<(i32, i64)>,
+    /// The villager it is walking to for a chat.
+    pub partner: Option<i32>,
+    /// The crop or farmland a farmer is walking to.
+    pub farm: Option<BlockPos>,
+    pub next_farm: i64,
+    pub next_bed_search: i64,
+    /// Whether it has something better to do than go to its workstation.
+    pub busy: bool,
+}
+
+impl Life {
+    pub const SLOTS: usize = 8;
 }
 
 impl Merchant {
@@ -319,6 +353,7 @@ impl Merchant {
             level_up_pending: false,
             last_traded: None,
             despawn_delay: 0,
+            life: Life::default(),
         }
     }
 
@@ -380,7 +415,25 @@ impl Merchant {
             let global = Compound::new().with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z])).with("dimension", Tag::String(dimension.to_owned()));
             memories.insert("minecraft:job_site", Tag::Compound(Compound::new().with("value", Tag::Compound(global))));
         }
+        for (name, pos) in [("minecraft:home", self.life.home), ("minecraft:meeting_point", self.life.meeting)] {
+            if let Some(pos) = pos {
+                let global = Compound::new().with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z])).with("dimension", Tag::String(dimension.to_owned()));
+                memories.insert(name, Tag::Compound(Compound::new().with("value", Tag::Compound(global))));
+            }
+        }
+        for (name, time) in [("minecraft:last_slept", self.life.last_slept), ("minecraft:last_woken", self.life.last_woken)] {
+            if let Some(time) = time {
+                memories.insert(name, Tag::Compound(Compound::new().with("value", Tag::Long(time))));
+            }
+        }
         c.insert("Brain", Tag::Compound(Compound::new().with("memories", Tag::Compound(memories))));
+        if !self.life.inventory.is_empty() {
+            c.insert("Inventory", Tag::List(self.life.inventory.iter().filter_map(|s| item_to_nbt(&Slot(Some(s.clone())))).map(Tag::Compound).collect()));
+        }
+        c.insert("FoodLevel", Tag::Byte(self.life.food.clamp(0, 127) as i8));
+        if let Some(pos) = self.life.sleeping {
+            c.insert("sleeping_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+        }
     }
 
     /// Reads what [`Merchant::save`] wrote (or vanilla did).
@@ -404,13 +457,52 @@ impl Merchant {
                 m.add_gossip(target, kind, value);
             }
         }
-        let job_site = c.compound("Brain").and_then(|b| b.compound("memories")).and_then(|m| m.compound("minecraft:job_site")).and_then(|j| j.compound("value")).and_then(|v| match v.get("pos") {
+        let block_pos = |tag: Option<&Tag>| match tag {
             Some(Tag::IntArray(p)) if p.len() == 3 => Some(BlockPos::new(p[0], p[1], p[2])),
             _ => None,
-        });
-        m.job_site = job_site;
+        };
+        let memory = |name: &str| c.compound("Brain").and_then(|b| b.compound("memories")).and_then(|m| m.compound(name));
+        let global = |name: &str| block_pos(memory(name).and_then(|j| j.compound("value")).and_then(|v| v.get("pos")));
+        m.job_site = global("minecraft:job_site");
+        m.life.home = global("minecraft:home");
+        m.life.meeting = global("minecraft:meeting_point");
+        m.life.last_slept = memory("minecraft:last_slept").and_then(|v| v.i64("value"));
+        m.life.last_woken = memory("minecraft:last_woken").and_then(|v| v.i64("value"));
+        m.life.inventory = c.list("Inventory").unwrap_or(&[]).iter().filter_map(|i| i.as_compound().and_then(|i| item_from_nbt(i).0)).take(Life::SLOTS).collect();
+        m.life.food = c.i32("FoodLevel").unwrap_or(0).max(0);
+        m.life.sleeping = block_pos(c.get("sleeping_pos"));
         m.despawn_delay = c.i32("DespawnDelay").unwrap_or(0);
         m
+    }
+}
+
+/// What a zombie villager remembers of the villager it was, and its cure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZombieVillager {
+    pub data: Merchant,
+    /// Ticks left of the cure, while it is being cured.
+    pub conversion: Option<i32>,
+    /// The player who cures it.
+    pub starter: Option<Uuid>,
+}
+
+impl ZombieVillager {
+    pub fn new(data: Merchant) -> Self {
+        Self { data, conversion: None, starter: None }
+    }
+
+    /// `ZombieVillager.addAdditionalSaveData`.
+    pub fn save(&self, c: &mut Compound, dimension: &str) {
+        self.data.save(c, dimension, true);
+        c.insert("ConversionTime", Tag::Int(self.conversion.unwrap_or(-1)));
+        if let Some(player) = self.starter {
+            c.insert("ConversionPlayer", uuid_tag(player));
+        }
+    }
+
+    pub fn load(c: &Compound) -> Self {
+        let conversion = c.i32("ConversionTime").filter(|t| *t > -1);
+        Self { data: Merchant::load(c, true), conversion, starter: uuid_from(c.get("ConversionPlayer")) }
     }
 }
 
@@ -448,6 +540,34 @@ mod tests {
         assert!(!offer.satisfied_by(&a, &Slot::EMPTY));
         assert!(offer.take(&mut a, &mut b));
         assert_eq!((a, b), (Slot::of(emerald, 2), Slot::EMPTY));
+    }
+
+    #[test]
+    fn lives_and_cures_round_trip() {
+        let mut m = Merchant::new("minecraft:desert", "minecraft:farmer");
+        m.life.inventory = vec![ItemStack::new(item("minecraft:bread"), 5), ItemStack::new(item("minecraft:wheat_seeds"), 64)];
+        m.life.food = 3;
+        m.life.home = Some(BlockPos::new(1, 64, 2));
+        m.life.meeting = Some(BlockPos::new(3, 64, 4));
+        m.life.sleeping = m.life.home;
+        m.life.last_slept = Some(1234);
+        m.life.last_woken = Some(1000);
+        let mut c = Compound::new();
+        m.save(&mut c, "minecraft:overworld", true);
+        assert_eq!(Merchant::load(&c, true).life, m.life);
+
+        let mut z = ZombieVillager::new(Merchant::new("minecraft:snow", "minecraft:cleric"));
+        z.data.level = 4;
+        z.conversion = Some(77);
+        z.starter = Some(Uuid::from_u128(9));
+        let mut c = Compound::new();
+        z.save(&mut c, "minecraft:overworld");
+        let back = ZombieVillager::load(&c);
+        assert_eq!((back.conversion, back.starter, back.data.level, back.data.profession.as_str()), (Some(77), Some(Uuid::from_u128(9)), 4, "minecraft:cleric"));
+        z.conversion = None;
+        let mut c = Compound::new();
+        z.save(&mut c, "minecraft:overworld");
+        assert_eq!((c.i32("ConversionTime"), ZombieVillager::load(&c).conversion), (Some(-1), None));
     }
 
     #[test]
