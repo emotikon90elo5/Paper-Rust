@@ -214,11 +214,17 @@ fn kicked_while_closing(name: &str, plugin: paper_plugin::Entry, full: bool) {
     let server = start_server_with_natives(config, vec![plugin]);
     let alice = join(&server, "Alice");
     let id = alice.entity_id;
-    let ground = server
+    server
         .handle
         .run(move |s| {
             hold_things(s, id, full);
             s.close_menu(id, true);
+        })
+        .unwrap();
+    // She leaves once what the plugin ran for is done.
+    let ground = server
+        .handle
+        .run(move |s| {
             assert!(!s.players.contains_key(&id), "kicked");
             held_things().map(|(item, _)| on_ground(s, item))
         })
