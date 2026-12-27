@@ -142,13 +142,7 @@ fn brewable(items: &[Slot]) -> bool {
 impl Server {
     pub(super) fn tick_brewing_stands(&mut self) {
         for world in 0..self.worlds.len() {
-            let stands: Vec<BlockPos> = self.worlds[world]
-                .chunks
-                .iter()
-                .filter(|(p, _)| self.worlds[world].is_ready(**p))
-                .flat_map(|(cpos, chunk)| chunk.block_entities.iter().filter(|(_, nbt)| nbt.string("id") == Some("minecraft:brewing_stand")).map(move |((y, z, x), _)| BlockPos::new(cpos.x * 16 + *x as i32, *y, cpos.z * 16 + *z as i32)))
-                .collect();
-            for pos in stands {
+            for pos in self.worlds[world].ticking_block_entities(crate::world::block_entities::Ticking::BrewingStand, true) {
                 self.tick_brewing_stand(world, pos);
             }
         }

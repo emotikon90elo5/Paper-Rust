@@ -4,12 +4,12 @@
 //! (packet encoding, saving) by cloning pointers; the main thread copies a section only if
 //! it modifies it while a snapshot is still alive.
 
+use super::block_entities::BlockEntities;
 use paper_data::blocks;
 use paper_nbt::Compound;
 use paper_protocol::codec::WriteExt;
 use paper_protocol::packets::play::{ChunkBlockEntity, LevelChunkWithLight};
 use paper_protocol::types::LightData;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Coordinates of a chunk column.
@@ -285,7 +285,7 @@ pub struct Chunk {
     /// Block light, laid out like `sky_light`.
     pub block_light: Vec<Arc<LightSection>>,
     /// Block entity data keyed by `(y, z, x)` with chunk-local x/z.
-    pub block_entities: BTreeMap<(i32, u8, u8), Compound>,
+    pub block_entities: BlockEntities,
     /// Per column: height above `min_y` of the block above the highest motion-blocking
     /// block (0 when the column has none).
     pub motion_blocking: Box<[i16; 256]>,
@@ -372,7 +372,7 @@ impl Chunk {
             sections: (0..count).map(|_| Arc::new(Section::empty(biome))).collect(),
             sky_light: (0..count + 2).map(|_| Arc::new(LightSection::Uniform(0))).collect(),
             block_light: (0..count + 2).map(|_| Arc::new(LightSection::Uniform(0))).collect(),
-            block_entities: BTreeMap::new(),
+            block_entities: BlockEntities::default(),
             motion_blocking: Box::new([0; 256]),
             world_surface: Box::new([0; 256]),
             lit: false,
@@ -554,7 +554,7 @@ pub struct ChunkSnapshot {
     pub sections: Vec<Arc<Section>>,
     pub sky_light: Vec<Arc<LightSection>>,
     pub block_light: Vec<Arc<LightSection>>,
-    pub block_entities: BTreeMap<(i32, u8, u8), Compound>,
+    pub block_entities: BlockEntities,
     pub motion_blocking: Box<[i16; 256]>,
     pub world_surface: Box<[i16; 256]>,
     pub plugin_data: Option<paper_nbt::Compound>,

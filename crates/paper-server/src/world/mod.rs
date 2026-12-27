@@ -14,6 +14,7 @@
 //! [`staged`]).
 
 pub mod attributes;
+pub mod block_entities;
 pub mod block_updates;
 pub mod chunk;
 pub mod dragon_fight;

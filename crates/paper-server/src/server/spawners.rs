@@ -54,14 +54,7 @@ impl Server {
             if players.is_empty() {
                 continue;
             }
-            let spawners: Vec<BlockPos> = self.worlds[world]
-                .chunks
-                .iter()
-                .flat_map(|(cpos, chunk)| {
-                    chunk.block_entities.iter().filter(|(_, nbt)| nbt.string("id") == Some("minecraft:mob_spawner")).map(move |((y, z, x), _)| BlockPos::new(cpos.x * 16 + *x as i32, *y, cpos.z * 16 + *z as i32))
-                })
-                .collect();
-            for pos in spawners {
+            for pos in self.worlds[world].ticking_block_entities(crate::world::block_entities::Ticking::Spawner, false) {
                 self.tick_spawner(world, pos, &players);
             }
         }
@@ -168,8 +161,8 @@ impl Server {
 
     fn set_spawner_delay(&mut self, world: usize, pos: BlockPos, delay: i32) {
         let (chunk, key) = (crate::world::chunk::ChunkPos::of_block(pos.x, pos.z), (pos.y, (pos.z & 15) as u8, (pos.x & 15) as u8));
-        if let Some(nbt) = self.worlds[world].chunks.get_mut(&chunk).and_then(|c| c.block_entities.get_mut(&key)) {
-            nbt.insert("Delay", Tag::Short(delay.clamp(i16::MIN as i32, i16::MAX as i32) as i16));
+        if let Some(c) = self.worlds[world].chunks.get_mut(&chunk) {
+            c.block_entities.set(&key, "Delay", Tag::Short(delay.clamp(i16::MIN as i32, i16::MAX as i32) as i16));
         }
     }
 

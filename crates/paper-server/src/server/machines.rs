@@ -308,15 +308,7 @@ impl Server {
     /// Every hopper in a loaded chunk moves an item every 8 ticks (`pushItemsTick`).
     pub(super) fn tick_hoppers(&mut self) {
         for world in 0..self.worlds.len() {
-            let hoppers: Vec<BlockPos> = self.worlds[world]
-                .chunks
-                .iter()
-                .filter(|(p, _)| self.worlds[world].is_ready(**p))
-                .flat_map(|(cpos, chunk)| {
-                    chunk.block_entities.iter().filter_map(move |((y, z, x), nbt)| (nbt.string("id") == Some("minecraft:hopper")).then(|| BlockPos::new(cpos.x * 16 + *x as i32, *y, cpos.z * 16 + *z as i32)))
-                })
-                .collect();
-            for pos in hoppers {
+            for pos in self.worlds[world].ticking_block_entities(crate::world::block_entities::Ticking::Hopper, true) {
                 self.tick_hopper(world, pos);
             }
         }
@@ -355,8 +347,8 @@ impl Server {
 
     fn set_hopper_cooldown(&mut self, world: usize, pos: BlockPos, ticks: i32) {
         let (chunk, key) = (ChunkPos::of_block(pos.x, pos.z), (pos.y, (pos.z & 15) as u8, (pos.x & 15) as u8));
-        if let Some(nbt) = self.worlds[world].chunks.get_mut(&chunk).and_then(|c| c.block_entities.get_mut(&key)) {
-            nbt.insert("TransferCooldown", paper_nbt::Tag::Int(ticks));
+        if let Some(c) = self.worlds[world].chunks.get_mut(&chunk) {
+            c.block_entities.set(&key, "TransferCooldown", paper_nbt::Tag::Int(ticks));
         }
     }
 
