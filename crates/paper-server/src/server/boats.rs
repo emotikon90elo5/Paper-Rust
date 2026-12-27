@@ -177,7 +177,9 @@ impl Server {
         }
         self.unpack_entity_loot(world, boat);
         let Some(title) = self.entity_display_name(world, boat) else { return false };
-        self.open_menu(player, MenuKind::EntityChest { world, id: boat }, "minecraft:generic_9x3", title)
+        // A hopper minecart has a hopper's window.
+        let menu = if self.worlds[world].entities.get(&boat).and_then(|e| e.chest()).is_some_and(|c| c.items.len() == 5) { "minecraft:hopper" } else { "minecraft:generic_9x3" };
+        self.open_menu(player, MenuKind::EntityChest { world, id: boat }, menu, title)
     }
 
     /// Rolls a chest boat's loot table into its chest (`unpackChestVehicleLootTable`).

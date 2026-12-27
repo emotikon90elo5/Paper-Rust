@@ -357,6 +357,32 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
             }
             c.insert("Items", Tag::List(items_to_nbt(&chest.items)));
         }
+        EntityKind::Minecart(m) => {
+            c.insert("FlippedRotation", Tag::Byte(m.flipped as i8));
+            if let Some(chest) = &m.chest {
+                if let Some(table) = &chest.loot_table {
+                    c.insert("LootTable", Tag::String(table.clone()));
+                    if chest.loot_seed != 0 {
+                        c.insert("LootTableSeed", Tag::Long(chest.loot_seed));
+                    }
+                }
+                c.insert("Items", Tag::List(items_to_nbt(&chest.items)));
+            }
+            match e.info.name.as_str() {
+                "minecraft:furnace_minecart" => {
+                    c.insert("PushX", Tag::Double(m.push.0));
+                    c.insert("PushZ", Tag::Double(m.push.1));
+                    c.insert("Fuel", Tag::Short(m.fuel as i16));
+                }
+                "minecraft:tnt_minecart" => {
+                    c.insert("fuse", Tag::Int(m.fuse));
+                }
+                "minecraft:hopper_minecart" => {
+                    c.insert("Enabled", Tag::Byte(m.enabled as i8));
+                }
+                _ => {}
+            }
+        }
         // `BlockAttachedEntity`'s `block_pos`; a painting's `facing` (2D) and `variant`, a
         // frame's `Facing` (3D), item, drop chance, turn and flags.
         EntityKind::Hanging(h) => {
@@ -472,6 +498,22 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                 chest.items = items_from_nbt(c, chest.items.len());
                 chest.loot_table = c.string("LootTable").map(str::to_owned);
                 chest.loot_seed = c.i64("LootTableSeed").unwrap_or(0);
+            }
+            kind
+        }
+        n if crate::server::minecarts::is_minecart(n) => {
+            let mut kind = crate::server::minecarts::minecart_kind(n);
+            if let EntityKind::Minecart(m) = &mut kind {
+                m.flipped = c.bool("FlippedRotation").unwrap_or(false);
+                m.fuel = c.i32("Fuel").unwrap_or(0).max(0);
+                m.push = (c.f64("PushX").unwrap_or(0.0), c.f64("PushZ").unwrap_or(0.0));
+                m.fuse = c.i32("fuse").unwrap_or(-1);
+                m.enabled = c.bool("Enabled").unwrap_or(true);
+                if let Some(chest) = &mut m.chest {
+                    chest.items = items_from_nbt(c, chest.items.len());
+                    chest.loot_table = c.string("LootTable").map(str::to_owned);
+                    chest.loot_seed = c.i64("LootTableSeed").unwrap_or(0);
+                }
             }
             kind
         }

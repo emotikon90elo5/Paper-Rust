@@ -487,6 +487,13 @@ impl Server {
         false
     }
 
+    /// A hopper minecart takes from the container above `pos` as a hopper there would.
+    pub(super) fn minecart_hopper_suck(&mut self, world: usize, pos: BlockPos, cart: i32) -> bool {
+        let me = Inventory { positions: Vec::new(), furnace: false, brewing: false, crafter: false, entity: Some(cart) };
+        let mine = self.inventory_items(world, &me);
+        self.hopper_suck(world, pos, &me, mine)
+    }
+
     // --- droppers and dispensers ----------------------------------------------------------------
 
     /// A dispenser or dropper fires: one item from a random slot.

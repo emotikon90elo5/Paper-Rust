@@ -76,7 +76,7 @@ impl Server {
         let name = items::get(stack.item as u32).map_or("", |i| i.name);
         let (Some(lift), Some(info)) = (lift, paper_data::entity_types::by_name(name)) else { return Some(self.drop_from(world, pos, facing, stack)) };
         let at = Vec3::new(pos.x as f64 + 0.5 + dx as f64 * 1.125, (pos.y + dy) as f64 + lift, pos.z as f64 + 0.5 + dz as f64 * 1.125);
-        let mut e = Entity::new(self.next_entity_id(), info, at, EntityKind::Other);
+        let mut e = Entity::new(self.next_entity_id(), info, at, super::minecarts::minecart_kind(name));
         e.custom_name = super::workstations::custom_name_of(&stack);
         let cart = self.spawn_entity(world, e);
         // Plugins may take it back (`VehicleCreateEvent`): the minecart stays in the dispenser.

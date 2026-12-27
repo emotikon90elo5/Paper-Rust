@@ -555,6 +555,11 @@ impl Server {
                     return;
                 }
             }
+            EntityKind::Minecart(_) => {
+                self.worlds[world].entities.insert(id, e);
+                self.tick_minecart(world, id);
+                return;
+            }
             EntityKind::Tnt { fuse } => {
                 *fuse -= 1;
                 let explode = *fuse <= 0;
@@ -1352,6 +1357,20 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
             }
             if let Some(i) = info.data_index("DATA_ID_PADDLE_RIGHT") {
                 m = m.boolean(i, paddles.1);
+            }
+        }
+        EntityKind::Minecart(cart) => {
+            if let Some(i) = info.data_index("DATA_ID_HURT") {
+                m = m.varint(i, cart.hurt_time);
+            }
+            if let Some(i) = info.data_index("DATA_ID_HURTDIR") {
+                m = m.varint(i, cart.hurt_dir);
+            }
+            if let Some(i) = info.data_index("DATA_ID_DAMAGE") {
+                m = m.float(i, cart.damage);
+            }
+            if let Some(i) = info.data_index("DATA_ID_FUEL") {
+                m = m.boolean(i, cart.fuel > 0);
             }
         }
         EntityKind::Tnt { fuse } => {

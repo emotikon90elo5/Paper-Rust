@@ -259,6 +259,10 @@ impl Server {
             self.board_boat(id, world, target);
             return;
         }
+        if super::minecarts::is_minecart(&e.info.name) {
+            self.interact_minecart(id, world, target, hand, held.as_ref());
+            return;
+        }
         if crate::world::hanging::is_frame(&e.info.name) {
             self.use_item_frame(id, world, target, hand);
             return;

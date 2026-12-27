@@ -159,6 +159,9 @@ public final class HostEvents {
         GATED.put("VehicleDestroyEvent", org.bukkit.event.vehicle.VehicleDestroyEvent.class);
         GATED.put("VehicleCreateEvent", org.bukkit.event.vehicle.VehicleCreateEvent.class);
         GATED.put("VehicleMoveEvent", org.bukkit.event.vehicle.VehicleMoveEvent.class);
+        GATED.put("VehicleUpdateEvent", org.bukkit.event.vehicle.VehicleUpdateEvent.class);
+        GATED.put("VehicleEntityCollisionEvent", org.bukkit.event.vehicle.VehicleEntityCollisionEvent.class);
+        GATED.put("VehicleBlockCollisionEvent", org.bukkit.event.vehicle.VehicleBlockCollisionEvent.class);
         GATED.put("EntityPlaceEvent", org.bukkit.event.entity.EntityPlaceEvent.class);
         GATED.put("ProjectileLaunchEvent", org.bukkit.event.entity.ProjectileLaunchEvent.class);
         GATED.put("ProjectileHitEvent", org.bukkit.event.entity.ProjectileHitEvent.class);
@@ -1404,6 +1407,27 @@ public final class HostEvents {
                 final Location before = new Location(vehicle.getWorld(), ((Number) from.get(0)).doubleValue(), ((Number) from.get(1)).doubleValue(), ((Number) from.get(2)).doubleValue(),
                     ((Number) from.get(3)).floatValue(), ((Number) from.get(4)).floatValue());
                 new org.bukkit.event.vehicle.VehicleMoveEvent(vehicle, before, vehicle.getLocation()).callEvent();
+                yield Values.of();
+            }
+            case "event.vehicle_update" -> {
+                if (io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("entity"))) instanceof org.bukkit.entity.Vehicle vehicle) {
+                    new org.bukkit.event.vehicle.VehicleUpdateEvent(vehicle).callEvent();
+                }
+                yield Values.of();
+            }
+            case "event.vehicle_entity_collision" -> {
+                final org.bukkit.entity.Entity other = io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("other")));
+                if (other == null || !(io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("entity"))) instanceof org.bukkit.entity.Vehicle vehicle)) {
+                    yield Values.of();
+                }
+                final org.bukkit.event.vehicle.VehicleEntityCollisionEvent event = new org.bukkit.event.vehicle.VehicleEntityCollisionEvent(vehicle, other);
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
+            }
+            case "event.vehicle_block_collision" -> {
+                if (io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("entity"))) instanceof org.bukkit.entity.Vehicle vehicle) {
+                    new org.bukkit.event.vehicle.VehicleBlockCollisionEvent(vehicle, this.block(args)).callEvent();
+                }
                 yield Values.of();
             }
             case "event.projectile_launch" -> {

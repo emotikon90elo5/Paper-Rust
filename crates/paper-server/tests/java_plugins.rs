@@ -1794,6 +1794,41 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
         assert!(seen.contains("VDAMAGE OAK_BOAT PLAYER") && seen.contains("VDESTROY OAK_BOAT PLAYER") == broken, "{mode}: {seen}");
         assert_eq!(server.handle.run(move |s| s.worlds[0].entities.get(&boat).is_none_or(|e| e.removed)).unwrap(), broken, "{mode}: broken");
     }
+    // A minecart plugins spawn (VehicleCreateEvent): it ticks (VehicleUpdateEvent), runs into
+    // a wall (VehicleBlockCollisionEvent) and into Alice (VehicleEntityCollisionEvent).
+    alice.command("apitest blocks record");
+    expect_line(&mut alice, "blocks: record");
+    let wall = paper_protocol::codec::BlockPos::new(home.x.floor() as i32 + 3, home.y.floor() as i32, home.z.floor() as i32);
+    let cart = server
+        .handle
+        .run(move |s| {
+            s.set_block_and_update(0, wall, paper_data::blocks::default_state("minecraft:stone").unwrap());
+            let at = paper_server::world::entity::Vec3::new(wall.x as f64 - 0.6, home.y, wall.z as f64 + 0.5);
+            let cart = s.spawn_mob(0, "minecraft:minecart", at, paper_server::server::mobs::SpawnReason::Plugin).unwrap();
+            s.worlds[0].entities.get_mut(&cart).unwrap().vel = paper_server::world::entity::Vec3::new(0.4, 0.0, 0.0);
+            cart
+        })
+        .unwrap();
+    pause(&mut alice, QUIET);
+    server.handle.run(move |s| {
+        let cart = s.worlds[0].entities[&cart].pos;
+        let at = paper_server::server::player::Location { x: cart.x - 0.5, y: cart.y, z: cart.z, ..home };
+        s.teleport(alice_id, at);
+    });
+    pause(&mut alice, QUIET);
+    alice.command("apitest blockevents");
+    seen = line_starting(&mut alice, "blockevents: ");
+    for what in ["VCREATE MINECART", "VUPDATE MINECART", "VBLOCK MINECART STONE", "VCOLLIDE MINECART PLAYER"] {
+        assert!(seen.contains(what), "{what}: {seen}");
+    }
+    server
+        .handle
+        .run(move |s| {
+            s.set_block_and_update(0, wall, paper_data::blocks::AIR);
+            s.worlds[0].entities.get_mut(&cart).unwrap().removed = true;
+            s.teleport(alice_id, home);
+        })
+        .unwrap();
     server
         .handle
         .run(move |s| {

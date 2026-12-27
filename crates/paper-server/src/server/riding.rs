@@ -4,8 +4,7 @@
 //! rider off until their temper lets them be tamed, horse food, and the boosts of carrots
 //! and warped fungi on sticks.
 //!
-//! What is not here: boats and minecarts (their entities exist but do nothing), the horse
-//! inventory window, and chest-carrying donkeys, mules and llamas.
+//! Boats are in `boats` and minecarts in `minecarts`.
 
 use super::containers::MenuKind;
 use super::menu::SlotKind;
@@ -59,6 +58,8 @@ pub fn rider_height(name: &str, height: f64) -> f64 {
         "minecraft:pig" => 0.86875,
         "minecraft:strider" => 1.1875,
         n if super::boats::is_boat(n) => super::boats::seat_height(n, height),
+        // The minecart's seat less a player's own attachment point.
+        n if super::minecarts::is_minecart(n) => 0.1875 - 0.6,
         _ => height,
     }
 }
@@ -138,6 +139,10 @@ impl Server {
         }
         if let Some(v) = self.worlds[world].entities.get_mut(&vehicle) {
             v.passengers.retain(|p| *p != rider);
+            // A cart forgets the keys of whoever got out.
+            if let crate::world::entity::EntityKind::Minecart(m) = &mut v.kind {
+                m.input = (0, 0);
+            }
         }
         self.send_passengers(world, vehicle);
         Some((world, vehicle))
