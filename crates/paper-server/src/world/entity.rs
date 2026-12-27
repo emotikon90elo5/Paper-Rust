@@ -397,6 +397,8 @@ pub struct Mob {
     pub sheared: bool,
     /// A charged creeper (struck by lightning): it explodes twice as hard.
     pub powered: bool,
+    /// Withers: ticks left of the charge-up after being built, invulnerable meanwhile.
+    pub spawn_charge: i32,
     /// Ticks since a player was near (for despawning).
     pub no_player_ticks: i32,
     /// `AgeableMob` age: negative while a baby (ticks until grown), positive while it

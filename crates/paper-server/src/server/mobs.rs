@@ -85,7 +85,7 @@ pub enum SpawnReason {
     Breeding,
     /// Let out of a bucket.
     Bucket,
-    /// Built from blocks (snow and iron golems).
+    /// Built from blocks (golems and withers).
     Built,
     /// Hatched from a thrown egg.
     Hatched,
@@ -106,6 +106,7 @@ impl SpawnReason {
             SpawnReason::Breeding => "BREEDING",
             SpawnReason::Bucket => "BUCKET",
             SpawnReason::Built if entity == "minecraft:snow_golem" => "BUILD_SNOWMAN",
+            SpawnReason::Built if entity == "minecraft:wither" => "BUILD_WITHER",
             SpawnReason::Built => "BUILD_IRONGOLEM",
             SpawnReason::Hatched => "EGG",
             SpawnReason::Lightning => "LIGHTNING",
@@ -477,6 +478,7 @@ impl Server {
             equipment: Default::default(),
             brain: MobBrain { speed_factor: 1.0, idle_ticks: rng.gen_range(0..120), ..Default::default() },
             persistent: matches!(reason, SpawnReason::Command | SpawnReason::Plugin | SpawnReason::Egg | SpawnReason::Bucket),
+            spawn_charge: 0,
             baby: false,
             variant: 0,
             sheared: false,
@@ -562,6 +564,10 @@ impl Server {
             return;
         }
         if self.mob_environment(world, id) {
+            return;
+        }
+        if self.worlds[world].entities.get(&id).and_then(|e| e.mob()).is_some_and(|m| m.spawn_charge > 0) {
+            self.charge_wither(world, id);
             return;
         }
         if self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == "minecraft:snow_golem") {

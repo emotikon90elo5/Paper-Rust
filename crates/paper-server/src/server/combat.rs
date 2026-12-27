@@ -411,6 +411,10 @@ impl Server {
             }
             _ => return false,
         }
+        // A wither still charging up takes no harm (`WitherBoss.hurtServer`).
+        if matches!(&e.kind, EntityKind::Mob(m) if m.spawn_charge > 0) && !damage.is("bypasses_invulnerability") {
+            return false;
+        }
         // Endermen dodge projectiles by teleporting away, and teleport away from most harm
         // that does not come from a mob or player (`EnderMan.hurtServer`).
         if e.info.name == super::endermen::ENDERMAN {

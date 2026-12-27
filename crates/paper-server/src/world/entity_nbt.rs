@@ -191,6 +191,9 @@ pub fn entity_to_nbt_in(e: &Entity, dimension: &str) -> Option<Compound> {
                 c.insert("Color", Tag::Byte(mob.variant as i8));
                 c.insert("Sheared", Tag::Byte(mob.sheared as i8));
             }
+            if mob.spawn_charge > 0 {
+                c.insert("Invul", Tag::Int(mob.spawn_charge));
+            }
             if e.info.name == "minecraft:creeper" && mob.powered {
                 c.insert("powered", Tag::Byte(1));
             }
@@ -393,6 +396,7 @@ pub fn entity_from_nbt(id: i32, c: &Compound) -> Option<Entity> {
                 variant: saved_variant(&info.name, c),
                 sheared: c.bool("Sheared").unwrap_or(false),
                 powered: c.bool("powered").unwrap_or(false),
+                spawn_charge: c.i32("Invul").unwrap_or(0).max(0),
                 no_player_ticks: 0,
                 age,
                 in_love: c.i32("InLove").unwrap_or(0),
@@ -524,6 +528,7 @@ mod tests {
             variant: 0,
             sheared: false,
             powered: false,
+            spawn_charge: 0,
             no_player_ticks: 0,
             age: 0,
             in_love: 0,

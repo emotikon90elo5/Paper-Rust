@@ -655,12 +655,27 @@ impl Server {
                 self.dispensed(world, pos, facing, 1000);
                 Some(ItemStack::new(items::id("minecraft:bucket").unwrap_or(0) as i32, 1))
             }
-            // A carved pumpkin finishing a golem is placed (and becomes the golem's head);
-            // otherwise it is worn, as a wither skeleton skull is (building withers is not done
-            // here). Nothing to wear it makes the dispenser click.
+            // A carved pumpkin finishing a golem is placed (and becomes the golem's head), as
+            // is a wither skeleton skull on a wither's soul blocks; otherwise each is worn.
+            // Nothing to wear it makes the dispenser click.
             "minecraft:carved_pumpkin" if blocks::is_air(in_front) && super::golems::golem_at(w, front, false).is_some() => {
                 let pumpkin = blocks::default_state("minecraft:carved_pumpkin").unwrap_or(blocks::AIR);
                 self.set_block_and_update(world, front, pumpkin);
+                self.dispensed(world, pos, facing, 1000);
+                Some(stack.with_count(stack.count - 1))
+            }
+            "minecraft:wither_skeleton_skull" if blocks::is_air(in_front) && self.difficulty != crate::config::Difficulty::Peaceful && front.y >= w.min_y + 2 && super::golems::wither_at(w, front, false).is_some() => {
+                // Turned back towards the dispenser (`RotationSegment`: south 0, west 4, north
+                // 8, east 12); from above or below, south.
+                let rotation = match facing {
+                    Face::South => "8",
+                    Face::West => "12",
+                    Face::East => "4",
+                    _ => "0",
+                };
+                let skull = blocks::default_state("minecraft:wither_skeleton_skull").unwrap_or(blocks::AIR);
+                self.set_block_and_update(world, front, blocks::with_property(skull, "rotation", rotation).unwrap_or(skull));
+                self.try_spawn_wither(world, front);
                 self.dispensed(world, pos, facing, 1000);
                 Some(stack.with_count(stack.count - 1))
             }
