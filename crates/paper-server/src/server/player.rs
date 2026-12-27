@@ -322,6 +322,8 @@ pub struct Player {
     pub delayed_break: Option<(paper_protocol::codec::BlockPos, u64)>,
     /// Crack stage last shown to others (-1 none).
     pub crack_stage: i32,
+    /// Parrots sitting on the shoulders.
+    pub shoulders: super::parrots::Shoulders,
     /// The head of the bed the player sleeps in.
     pub sleeping: Option<paper_protocol::codec::BlockPos>,
     /// The entity the player rides (in the player's world).

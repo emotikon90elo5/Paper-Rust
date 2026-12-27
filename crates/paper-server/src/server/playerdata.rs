@@ -38,6 +38,7 @@ pub struct SavedPlayer {
     pub air: i32,
     pub fall_distance: f64,
     pub seen_credits: bool,
+    pub shoulders: super::parrots::Shoulders,
     pub effects: Vec<super::effects::ActiveEffect>,
     pub absorption: f32,
     pub respawn: Option<(usize, paper_protocol::codec::BlockPos)>,
@@ -192,6 +193,11 @@ impl Server {
         c.insert("fall_distance", Tag::Double(player.fall_distance));
         c.insert("seenCredits", Tag::Byte(player.seen_credits as i8));
         c.insert("warden_spawn_tracker", Tag::Compound(player.warden.save()));
+        for (key, parrot) in [("ShoulderEntityLeft", &player.shoulders.left), ("ShoulderEntityRight", &player.shoulders.right)] {
+            if let Some(parrot) = parrot {
+                c.insert(key, Tag::Compound(parrot.clone()));
+            }
+        }
         // What plugins set (`Entity.setInvulnerable`, `addScoreboardTag`, ...), as vanilla saves it.
         if player.api.invulnerable {
             c.insert("Invulnerable", Tag::Byte(1));
@@ -327,6 +333,12 @@ impl Server {
             air: c.i32("Air").unwrap_or(300),
             fall_distance: c.f64("fall_distance").unwrap_or(0.0),
             seen_credits: c.bool("seenCredits").unwrap_or(false),
+            shoulders: {
+                let mut shoulders = super::parrots::Shoulders::default();
+                shoulders.left = c.compound("ShoulderEntityLeft").cloned();
+                shoulders.right = c.compound("ShoulderEntityRight").cloned();
+                shoulders
+            },
             effects: c
                 .list("active_effects")
                 .unwrap_or(&[])

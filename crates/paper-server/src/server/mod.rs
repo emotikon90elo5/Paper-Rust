@@ -35,6 +35,7 @@ pub mod mobs;
 pub mod variants;
 pub mod player;
 pub(crate) mod playerdata;
+pub mod parrots;
 pub mod portals;
 pub mod recipes;
 pub mod scoreboard;
@@ -857,6 +858,7 @@ impl Server {
         phase!("effects", self.tick_effects());
         phase!("digging", self.tick_digging());
         phase!("sleeping", self.tick_sleeping());
+        phase!("shoulders", self.tick_shoulders());
         phase!("entities", self.tick_entities());
         phase!("riding", self.tick_riding());
         phase!("merchants", self.tick_merchants());

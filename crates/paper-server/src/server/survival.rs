@@ -888,6 +888,7 @@ impl Server {
                 return false;
             }
         }
+        self.release_parrots(id, false);
         let info = self.damage_types.get(damage.kind).cloned();
         let attacker_is_mob = damage.attacker.is_some_and(|a| !self.players.contains_key(&a));
         let scales = match info.as_ref().map_or("when_caused_by_living_non_player", |i| i.scaling.as_str()) {

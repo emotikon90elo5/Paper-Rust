@@ -489,3 +489,72 @@ fn a_tamed_cat_rests_on_its_sleeping_owners_bed_and_brings_gifts() {
     assert!(mob(&server, cat, |m| m.brain.rest.is_none()));
     server.stop();
 }
+
+#[test]
+fn tamed_parrots_ride_on_shoulders_get_off_and_are_saved_with_the_player() {
+    let root = std::env::temp_dir().join(format!("paper-rs-parrots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.clone();
+    let server = start_server(move |c| {
+        c.root = dir;
+        c.properties.gamemode = GameMode::Survival;
+    });
+    server.handle.run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false))).unwrap();
+    let mut alice = join(&server, "Alice");
+    let mut bob = join(&server, "Bob");
+    let id = alice.entity_id;
+    let serializer = paper_data::registries::id("paper-rs:entity_data_serializer", "optional_unsigned_int").unwrap() as u8;
+    // The left shoulder's parrot (19) as variant 3, plus one.
+    let shows = move |m: &play::SetEntityData, id: i32| m.entity_id.0 == id && m.metadata.0.windows(3).any(|w| w == [19, serializer, 4]);
+    let (uuid, start) = server
+        .handle
+        .run(move |s| {
+            let p = s.players.get_mut(&id).unwrap();
+            p.on_ground = true;
+            (p.uuid(), Vec3::new(p.loc.x, p.loc.y, p.loc.z))
+        })
+        .unwrap();
+    let parrot = spawn(&server, "minecraft:parrot", Vec3::new(start.x + 8.0, start.y + 1.0, start.z));
+    let entity_uuid = server
+        .handle
+        .run(move |s| {
+            let e = s.worlds[0].entities.get_mut(&parrot).unwrap();
+            e.age = 1000;
+            let uuid_of_parrot = e.uuid;
+            let m = e.mob_mut().unwrap();
+            (m.tamed, m.owner, m.sitting, m.variant) = (true, Some(uuid), true, 3);
+            uuid_of_parrot
+        })
+        .unwrap();
+    let carried = |server: &paper_server::RunningServer, id: i32| server.handle.run(move |s| s.players[&id].shoulders.left.is_some()).unwrap();
+    let parrots = move |server: &paper_server::RunningServer| {
+        server.handle.run(move |s| s.worlds[0].entities.values().filter(|e| !e.removed && e.uuid == entity_uuid).map(|e| (e.id, e.mob().unwrap().owner)).collect::<Vec<_>>()).unwrap()
+    };
+    // Sitting, it stays away; told to stand, it flies over and gets on.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(!carried(&server, id));
+    bob.clear_backlog();
+    server.handle.run(move |s| s.set_sitting(0, parrot, false)).unwrap();
+    bob.find(TIMEOUT, |m: &play::SetEntityData| shows(m, id)).expect("Bob sees the parrot on Alice");
+    assert!(carried(&server, id));
+    assert!(parrots(&server).is_empty());
+
+    // Saved with her: still on her shoulder when she comes back.
+    drop(alice);
+    wait_until("Alice to leave", TIMEOUT, || server.handle.run(move |s| !s.players.contains_key(&id)).unwrap());
+    bob.clear_backlog();
+    alice = join(&server, "Alice");
+    let id = alice.entity_id;
+    assert!(carried(&server, id));
+    bob.find(TIMEOUT, |m: &play::SetEntityData| shows(m, id)).expect("Bob sees the parrot again");
+
+    // Hurt, she loses it: the same bird, still hers.
+    std::thread::sleep(Duration::from_millis(1500));
+    server.handle.run(move |s| s.hurt_player(id, Damage::new("minecraft:generic"), 1.0)).unwrap();
+    assert!(!carried(&server, id));
+    let back = parrots(&server);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].1, Some(uuid));
+    server.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

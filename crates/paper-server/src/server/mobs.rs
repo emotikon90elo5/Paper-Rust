@@ -91,6 +91,8 @@ pub enum SpawnReason {
     Hatched,
     /// Turned into another mob by lightning.
     Lightning,
+    /// A parrot getting off a shoulder.
+    Shoulder,
 }
 
 impl SpawnReason {
@@ -109,6 +111,7 @@ impl SpawnReason {
             SpawnReason::Built => "BUILD_IRONGOLEM",
             SpawnReason::Hatched => "EGG",
             SpawnReason::Lightning => "LIGHTNING",
+            SpawnReason::Shoulder => "SHOULDER_ENTITY",
         }
     }
 }

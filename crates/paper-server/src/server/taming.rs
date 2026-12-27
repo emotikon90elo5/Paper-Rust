@@ -6,8 +6,9 @@
 //! Wild wolves hunt sheep, rabbits, foxes and baby turtles on land, and all wolves skeletons.
 //!
 //! Tamed cats lie on the bed their owner sleeps in and may bring a gift in the morning.
+//! Tamed parrots sit on their owner's shoulders (see `parrots`).
 //!
-//! What is not here: parrots on shoulders and dancing.
+//! What is not here: parrots dancing.
 
 use super::survival::{self, category, Fluid};
 use super::Server;
@@ -195,6 +196,8 @@ impl Server {
             m.sitting = sitting;
             m.brain.path.clear();
             m.brain.walk_target = None;
+            // (A flyer drifts towards what it looks at.)
+            m.brain.look_at = None;
         }
         e.metadata_dirty = true;
     }
@@ -228,6 +231,11 @@ impl Server {
             return;
         }
         let at = Vec3::new(p.loc.x, p.loc.y, p.loc.z);
+        if name == "minecraft:parrot" && self.land_on_shoulder(world, id, owner) {
+            return;
+        }
+        let Some(p) = self.players.get(&owner) else { return };
+        let Some(mob) = self.worlds[world].entities.get(&id).and_then(|e| e.mob()) else { return };
         // `OwnerHurtByTargetGoal` and `OwnerHurtTargetGoal`: wolves take on whoever hurt
         // their owner, or whatever the owner hit (not other pets of the owner, nor creepers).
         if name == "minecraft:wolf" && mob.brain.target.is_none() {
@@ -260,6 +268,17 @@ impl Server {
                     m.brain.walk_target = None;
                     m.brain.path.clear();
                 }
+            }
+        }
+        // A flying parrot goes where it looks rather than along a path, and by itself only
+        // drifts: on its way to its owner it flies briskly.
+        if name == "minecraft:parrot" {
+            let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
+            let ahead = Vec3::new(at.x - e.pos.x, 0.0, at.z - e.pos.z).normalize().scale(0.15);
+            let Some(m) = e.mob_mut() else { return };
+            if m.brain.walk_target.is_some() {
+                m.brain.look_at = Some(at);
+                (e.vel.x, e.vel.z) = (ahead.x, ahead.z);
             }
         }
     }
