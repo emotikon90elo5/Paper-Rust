@@ -40,7 +40,7 @@ with a new world and for generation without plugins. Plugins: EssentialsX 2.22.0
 
 ### After the fixes of the same day
 
-At `31cf24444`, means of two runs each, files `results/*-after-fixes.jsonl`:
+At `7ad755052`, means of two runs each, files `results/*-after-fixes.jsonl`:
 
 | | Paper | Paper-RS | Paper, plugins | Paper-RS, plugins |
 | --- | ---: | ---: | ---: | ---: |
@@ -52,7 +52,7 @@ At `31cf24444`, means of two runs each, files `results/*-after-fixes.jsonl`:
 | Generation, warmed up | 147/s | 337/s | 142/s | 330/s |
 
 Do not compare the two tables with each other: the computer was slower the second time. The
-versions from before (`564cf5992`) and after the fixes, measured in turns (old, new, new, old;
+versions from before (`a9586a772`) and after the fixes, measured in turns (old, new, new, old;
 shorter runs), had 9.0 and 8.5 ms with 20 players, 11.4 and 10.2 ms with chickens. Why one
 Paper run had 45.1 ms is not known.
 
