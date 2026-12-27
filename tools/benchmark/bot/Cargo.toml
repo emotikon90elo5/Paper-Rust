@@ -1,0 +1,17 @@
+[package]
+name = "bot"
+publish = false
+version = "0.1.0"
+edition = "2021"
+[workspace]
+[dependencies]
+paper-server = { path = "../../../crates/paper-server" }
+paper-protocol = { path = "../../../crates/paper-protocol" }
+paper-data = { path = "../../../crates/paper-data" }
+paper-plugin = { path = "../../../crates/paper-plugin" }
+uuid = { version = "1", features = ["v3","v4","serde"] }
+serde_json = "1"
+log = "0.4"
+[profile.release]
+opt-level = 3
+panic = "abort"
