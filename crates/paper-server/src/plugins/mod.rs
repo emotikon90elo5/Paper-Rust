@@ -196,7 +196,11 @@ impl HostConnection {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.main_calls.lock().insert(id);
         let started = Instant::now();
+        // (See `Server::kick_out`.)
+        let depth = server.plugin_depth;
+        server.plugin_depth += 1;
         let result = self.call_inner(server, id, method, args);
+        server.plugin_depth = depth;
         self.early_answers.lock().remove(&id);
         let took = started.elapsed();
         let mut stats = self.stats.lock();
@@ -312,7 +316,10 @@ impl HostConnection {
         if !reply {
             self.unwaited.fetch_add(1, Ordering::Relaxed);
         }
+        let depth = server.plugin_depth;
+        server.plugin_depth += 1;
         let result = api::handle(server, method, args);
+        server.plugin_depth = depth;
         if !reply {
             self.unwaited.fetch_sub(1, Ordering::Relaxed);
         }

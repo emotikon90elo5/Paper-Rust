@@ -371,7 +371,7 @@ fn decompress(kind: u8, data: &[u8]) -> Result<Vec<u8>> {
 
 /// Writes a file through a temporary file and a rename, so a crash leaves the old or the new
 /// version, never half of one.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
     {
         let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;

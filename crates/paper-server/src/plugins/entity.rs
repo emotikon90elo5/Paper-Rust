@@ -563,6 +563,8 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                     server.spawn_thrown(world, entity, Vec3::new(eye.x, eye.y - 0.1, eye.z), look(pitch_offset), speed, 1.0, gravity, item, Some(shooter))
                 }
             }
+            // (Another plugin may have stopped it: `ProjectileLaunchEvent`.)
+            .filter(|id| server.worlds[world].entities.contains_key(id))
             .ok_or_else(|| anyhow!("could not launch {kind}"))?;
             if let Some(v) = vec_arg(args, "vx", "vy", "vz") {
                 let e = server.worlds[world].entities.get_mut(&id).unwrap();

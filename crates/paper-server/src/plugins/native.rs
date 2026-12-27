@@ -162,6 +162,8 @@ fn call_plugin(server: &mut Server, index: usize, method: &str, args: &Value) ->
     let (call, free, instance, name) = (p.entry.call, p.entry.free, p.instance.0, p.name.clone());
     let mut encoded = Vec::new();
     encode_value(&mut encoded, args);
+    let depth = server.plugin_depth;
+    server.plugin_depth += 1;
     let server_ptr: *mut Server = server;
     let mut ctx = CallContext { server: server_ptr, plugin: name.clone() };
     let mut out = Buffer::EMPTY;
@@ -175,6 +177,7 @@ fn call_plugin(server: &mut Server, index: usize, method: &str, args: &Value) ->
     };
     // SAFETY: the plugin returned; the pointer goes back to being the server.
     let server = unsafe { &mut *server_ptr };
+    server.plugin_depth = depth;
     if let Some(p) = server.native.list.get_mut(index) {
         p.busy = false;
     }

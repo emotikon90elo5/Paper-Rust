@@ -112,6 +112,15 @@ pub struct JoinRequest {
     pub brand: Option<String>,
     pub virtual_host: String,
     pub conn: PlayerConn,
+    /// Why the login was to be refused, if plugins let the player in all the same.
+    pub let_in: Option<crate::access::Refusal>,
+}
+
+/// A player kicked while a plugin runs, who leaves once the work it runs for is done.
+struct Kicked {
+    entity_id: i32,
+    reason: String,
+    leave: Component,
 }
 
 /// Work for the main thread.
@@ -275,6 +284,10 @@ pub struct Server {
     /// While above zero, plugins hear no events: changes a plugin asked for without them
     /// (WorldEdit's edits, whose side effects fire no events unless it is told to).
     pub events_suppressed: u32,
+    /// How many calls into plugins, and of plugins into the server, are under way.
+    pub(crate) plugin_depth: u32,
+    /// Players kicked meanwhile (see `Server::finish_kicks`).
+    kicked: Vec<Kicked>,
     /// Plugins written in Rust (see `plugins::native`).
     pub native: crate::plugins::native::NativePlugins,
     /// Per player, the last right click on a block plugins saw (`PlayerInteractEvent`): the
@@ -512,6 +525,8 @@ impl Server {
             plugin_events: HashSet::new(),
             java_events: HashSet::new(),
             events_suppressed: 0,
+            plugin_depth: 0,
+            kicked: Vec::new(),
             native: Default::default(),
             last_interact: HashMap::new(),
             plugin_list: Vec::new(),
@@ -689,6 +704,7 @@ impl Server {
             // Tasks put aside while waiting for chunks come first.
             while let Some(task) = self.deferred.get_mut().pop_front() {
                 self.handle_task(task);
+                self.finish_kicks();
             }
             // Until the next tick is due, handle tasks the moment they arrive. What they send
             // players goes out whenever there is no task left to handle.
@@ -706,6 +722,7 @@ impl Server {
                         let started = Instant::now();
                         let kind = task.kind();
                         self.handle_task(task);
+                        self.finish_kicks();
                         self.profile.add(kind, started.elapsed());
                     }
                     Err(RecvTimeoutError::Timeout) => break,
@@ -825,6 +842,7 @@ impl Server {
             ($name:literal, $body:expr) => {{
                 let started = Instant::now();
                 $body;
+                self.finish_kicks();
                 self.profile.add_to_tick($name, started.elapsed());
             }};
         }
@@ -1157,6 +1175,7 @@ impl Server {
         *self.shared.plugin_host.write() = None;
         crate::plugins::shutdown(self);
         crate::plugins::native::shutdown(self);
+        self.finish_kicks();
         let reason = Component::translatable("multiplayer.disconnect.server_shutdown", vec![]);
         let ids: Vec<i32> = self.player_order.clone();
         for id in ids {

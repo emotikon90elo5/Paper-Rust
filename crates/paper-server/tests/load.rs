@@ -93,6 +93,7 @@ fn load_benchmark() {
             let angle = i as f64 / players.max(1) as f64 * std::f64::consts::TAU;
             let (dx, dz) = (angle.cos() * 0.2, angle.sin() * 0.2);
             let (mut x, y, mut z) = (start.x + angle.cos() * 48.0, start.y, start.z + angle.sin() * 48.0);
+            bot.walk_to(x, y, z);
             let mut step = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 let outward = (step / 400) % 2 == 0;

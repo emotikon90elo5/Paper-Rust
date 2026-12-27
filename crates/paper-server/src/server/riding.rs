@@ -232,9 +232,11 @@ impl Server {
         }
         let Some(v) = self.worlds[world].entities.get(&vehicle) else { return };
         let to = Vec3::new(packet.x, packet.y, packet.z);
+        let (at, now) = (v.pos, std::time::Instant::now());
         let finite = [packet.x, packet.y, packet.z].iter().all(|c| c.is_finite()) && packet.yaw.is_finite() && packet.pitch.is_finite();
         // "moved too quickly": more than ten blocks in a tick goes back.
-        if !finite || to.distance_squared(v.pos) > 100.0 {
+        let allowed = |p: &mut super::player::Player| p.vehicle_movement.allows(now, (at.x, at.y, at.z), (to.x, to.y, to.z), super::player::MoveCheck::LIMIT);
+        if !finite || !self.players.get_mut(&id).is_some_and(allowed) {
             let back = play::ClientboundMoveVehicle { x: v.pos.x, y: v.pos.y, z: v.pos.z, yaw: v.yaw, pitch: v.pitch };
             self.send(id, &back);
             return;

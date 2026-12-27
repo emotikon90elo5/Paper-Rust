@@ -26,6 +26,7 @@
 //! - The marker, a play custom payload on `paper-rs:boost/chunk`: varint chunk number. The
 //!   client handles the chunk with that number when it gets there.
 
+use super::{write_all_within, Link, CLOSE_GRACE};
 use paper_protocol::codec::WriteExt;
 use paper_protocol::crypto::Cfb8;
 use parking_lot::Mutex;
@@ -36,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 pub const CHANNEL: &str = "paper-rs:boost";
 pub const MARKER: &str = "paper-rs:boost/chunk";
@@ -98,9 +99,11 @@ pub fn marker(seq: u32) -> Vec<u8> {
 pub struct Streams {
     writers: Mutex<Vec<mpsc::UnboundedSender<(u32, Arc<Vec<u8>>)>>>,
     next: AtomicU32,
-    /// The main connection's writer, told to close it when a stream breaks (its chunks would
-    /// never come).
-    kick: OnceLock<mpsc::WeakUnboundedSender<super::Outbound>>,
+    /// The main connection: its writer, told to close it when a stream breaks (its chunks
+    /// would never come), and its count of queued bytes.
+    main: OnceLock<(mpsc::WeakUnboundedSender<super::Outbound>, Arc<Link>)>,
+    /// Dropped with the handle, which tells the streams that the player left.
+    here: watch::Sender<()>,
 }
 
 impl Streams {
@@ -121,16 +124,18 @@ impl Streams {
         self.writers.lock().len()
     }
 
-    pub(super) fn set_kick(&self, tx: mpsc::WeakUnboundedSender<super::Outbound>) {
-        let _ = self.kick.set(tx);
+    pub(super) fn set_main(&self, tx: mpsc::WeakUnboundedSender<super::Outbound>, link: Arc<Link>) {
+        let _ = self.main.set((tx, link));
     }
 
     fn broken(&self) {
         self.writers.lock().clear();
-        if let Some(tx) = self.kick.get().and_then(|t| t.upgrade()) {
+        let Some((tx, link)) = self.main.get() else { return };
+        if let Some(tx) = tx.upgrade() {
             let reason = paper_protocol::text::Component::text("Paper-RS Boost: a stream connection was lost");
             let payload = paper_protocol::packets::encode_packet(&paper_protocol::packets::play::Disconnect { reason });
             let _ = tx.send(super::Outbound::Close(Some(payload.into())));
+            link.closing.notify_one();
         }
     }
 }
@@ -191,9 +196,16 @@ pub(super) async fn serve_stream(mut stream: TcpStream, header: &[u8], shared: &
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<(u32, Arc<Vec<u8>>)>();
     handle.writers.lock().push(tx);
+    let mut here = handle.here.subscribe();
+    let stall = Duration::from_secs(shared.config.paper.network.read_timeout_seconds.max(1));
     // Only the handle keeps the stream going: when the player leaves, it goes.
     let weak = Arc::downgrade(&handle);
     drop(handle);
+    let taken = |bytes: usize| {
+        if let Some((_, link)) = weak.upgrade().as_ref().and_then(|h| h.main.get()) {
+            link.taken(bytes);
+        }
+    };
     let mut cipher = Cfb8::new(&stream_key(&token, index));
     let (mut read_half, mut write_half) = stream.into_split();
     let mut out = Vec::new();
@@ -204,18 +216,33 @@ pub(super) async fn serve_stream(mut stream: TcpStream, header: &[u8], shared: &
                 let Some((seq, frame)) = message else { break };
                 out.clear();
                 stream_message(seq, &frame, &mut out);
+                taken(frame.len());
                 // Whatever else is waiting goes in the same write.
                 while out.len() < 1 << 20 {
                     match rx.try_recv() {
-                        Ok((seq, frame)) => stream_message(seq, &frame, &mut out),
+                        Ok((seq, frame)) => {
+                            stream_message(seq, &frame, &mut out);
+                            taken(frame.len());
+                        }
                         Err(_) => break,
                     }
                 }
                 cipher.encrypt(&mut out);
-                if write_half.write_all(&out).await.is_err() {
+                let written = tokio::select! {
+                    written = write_all_within(&mut write_half, &out, stall) => written.is_ok(),
+                    // The player left: this is the last write, and may not take long.
+                    _ = async {
+                        let _ = here.changed().await;
+                        tokio::time::sleep(CLOSE_GRACE).await;
+                    } => break,
+                };
+                if !written {
                     if let Some(h) = weak.upgrade() {
                         h.broken();
                     }
+                    break;
+                }
+                if here.has_changed().is_err() {
                     break;
                 }
             }
@@ -262,5 +289,18 @@ mod tests {
         assert!(sessions.take(token_id(&token), 1).is_none(), "all taken: the session is closed");
         assert_eq!(handle.count(), 0);
         assert_eq!(handle.send(&Arc::new(vec![1])), None, "no writer yet");
+    }
+
+    #[test]
+    fn chunks_waiting_in_a_stream_count_as_queued() {
+        let link = Arc::new(Link::default());
+        let (tx, _main) = mpsc::unbounded_channel();
+        let handle = Arc::new(Streams::default());
+        let conn = super::super::PlayerConn::new(tx, ([127, 0, 0, 1], 0).into(), link.clone(), Default::default(), Some(handle.clone()));
+        let (stream, mut waiting) = mpsc::unbounded_channel();
+        handle.writers.lock().push(stream);
+        conn.send_chunk(Arc::new(vec![0; 100_000]));
+        assert!(waiting.try_recv().is_ok(), "over the stream");
+        assert!(link.queued.load(Ordering::Relaxed) >= 100_000);
     }
 }

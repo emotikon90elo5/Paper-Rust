@@ -200,7 +200,7 @@ impl FakeHost {
             "event.server_command" => bmap! { "command" => args.str("command").unwrap_or("") },
             "event.block_break" => bmap! { "cancelled" => true },
             "event.move" => {
-                if args.get("to").f64("y").unwrap_or(0.0) > 100.0 {
+                if args.get("to").f64("y").unwrap_or(0.0) > -55.0 {
                     bmap! { "cancelled" => true }
                 } else {
                     Value::Null
@@ -409,9 +409,9 @@ fn plugins_drive_the_server_through_the_bridge() {
 
     // PlayerMoveEvent cancelled: the player is put back where the last event left them.
     alice.clear_backlog();
-    alice.move_to(8.5, 150.0, 8.5);
+    alice.move_to(8.5, -52.0, 8.5);
     let back: play::PlayerPosition = alice.expect();
-    assert!(back.y < 100.0, "moved back to y={}", back.y);
+    assert!(back.y < -55.0, "moved back to y={}", back.y);
 
     // The server can kick through the API; PlayerQuitEvent replaces the quit message.
     let mut bob = Client::join(server.port(), "Bob");

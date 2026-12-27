@@ -316,6 +316,17 @@ impl Server {
         }
         // A rider sits on its vehicle: only where it looks counts.
         let pos = if player.vehicle.is_some() { None } else { pos };
+        if let Some((x, y, z)) = pos {
+            let now = Instant::now();
+            let (at, limit) = ((player.loc.x, player.loc.y, player.loc.z), player.move_limit(now));
+            if !player.movement.allows(now, at, (x, y, z), limit) && player.move_checked(&self.worlds[player.world].rules) {
+                log::warn!("{} moved too quickly! {:.2},{:.2},{:.2}", player.name(), x - at.0, y - at.1, z - at.2);
+                let (yaw, pitch) = rot.unwrap_or((player.loc.yaw, player.loc.pitch));
+                let back = Location { yaw, pitch: pitch.clamp(-90.0, 90.0), ..player.loc };
+                self.teleport(id, back);
+                return;
+            }
+        }
         let old_chunk = player.loc.chunk();
         let (old_loc, was_on_ground) = (player.loc, player.on_ground);
         if let Some((x, y, z)) = pos {
@@ -832,6 +843,11 @@ impl Server {
     /// A command typed by a player (without the slash).
     pub fn handle_player_command(&mut self, id: i32, command: &str) {
         let Some(player) = self.players.get(&id) else { return };
+        // As in chat: a line break would write lines of its own into the log.
+        if !command.chars().all(super::chat::is_allowed_chat_char) {
+            self.kick(id, &Component::translatable("multiplayer.disconnect.illegal_characters", vec![]), "ILLEGAL_CHARACTERS");
+            return;
+        }
         log::info!("{} issued server command: /{command}", player.name());
         let Some(command) = crate::plugins::events::on_command_preprocess(self, id, command) else { return };
         self.dispatch_command(&CommandSource::Player(id), &command);

@@ -90,6 +90,13 @@ impl Client {
         self.stream.write_all(&out).expect("write");
     }
 
+    /// Like `send`, for a server that may have closed the connection: whether it was sent.
+    pub fn try_send<P: Packet + Encode>(&mut self, packet: &P) -> bool {
+        let mut out = Vec::new();
+        self.enc.encode(&encode_packet(packet), &mut out).unwrap();
+        self.stream.write_all(&out).is_ok()
+    }
+
     /// Reads one frame, or `None` if nothing arrives before `deadline` or the peer closed.
     fn read_frame(&mut self, deadline: Instant) -> Option<Vec<u8>> {
         let mut buf = [0u8; 16384];
@@ -401,6 +408,19 @@ impl Client {
         self.position = (x, y, z);
         self.send(&play::MovePlayerPos { x, y, z, flags: 1 });
         self.send(&play::ClientTickEnd {});
+    }
+
+    /// `move_to` for places further than a tick's movement: in steps, a tick apart.
+    pub fn walk_to(&mut self, x: f64, y: f64, z: f64) {
+        let from = self.position;
+        let (dx, dy, dz) = (x - from.0, y - from.1, z - from.2);
+        let steps = ((dx * dx + dy * dy + dz * dz).sqrt() / 8.0).ceil().max(1.0);
+        for i in 1..steps as i32 {
+            let part = i as f64 / steps;
+            self.move_to(from.0 + dx * part, from.1 + dy * part, from.2 + dz * part);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.move_to(x, y, z);
     }
 }
 

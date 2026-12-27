@@ -23,8 +23,10 @@ use parking_lot::RwLock;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 /// What the server list shows; rebuilt by the main thread when it changes.
 #[derive(Clone, Debug)]
@@ -171,13 +173,44 @@ pub enum Outbound {
     Translated(Vec<Vec<u8>>),
 }
 
+/// What the main thread and a player's connection tasks share.
+#[derive(Default)]
+pub(crate) struct Link {
+    /// Bytes queued but not yet written, to detect clients that cannot keep up.
+    queued: AtomicUsize,
+    /// The connection was told to close; its tasks have [`CLOSE_GRACE`] left.
+    closing: Notify,
+}
+
+impl Link {
+    /// A writer took queued bytes (always counted before they are queued).
+    fn taken(&self, bytes: usize) {
+        self.queued.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
+/// How long a connection that is to close may take to write what is left, which ends with
+/// the reason the player is shown.
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// `write_all` for a peer that may have stopped reading: fails once it takes nothing for
+/// `stall`. However slow, a peer that reads gets everything.
+async fn write_all_within<W: AsyncWrite + Unpin>(to: &mut W, mut bytes: &[u8], stall: Duration) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match tokio::time::timeout(stall, to.write(bytes)).await.map_err(|_| std::io::ErrorKind::TimedOut)?? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => bytes = &bytes[n..],
+        }
+    }
+    Ok(())
+}
+
 /// The main thread's handle to a player's connection.
 #[derive(Clone)]
 pub struct PlayerConn {
     tx: mpsc::UnboundedSender<Outbound>,
     pub addr: SocketAddr,
-    /// Bytes queued but not yet written, to detect clients that cannot keep up.
-    queued: Arc<AtomicUsize>,
+    link: Arc<Link>,
     /// Messages held back until a flush, and where to say that there are some (see
     /// [`Outgoing`]); without them messages go to the writer at once.
     held: Option<(Arc<parking_lot::Mutex<Vec<Outbound>>>, Arc<Outgoing>)>,
@@ -189,20 +222,21 @@ pub struct PlayerConn {
 const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 
 impl PlayerConn {
-    pub(crate) fn new(tx: mpsc::UnboundedSender<Outbound>, addr: SocketAddr, queued: Arc<AtomicUsize>, outgoing: Arc<Outgoing>, boost: Option<Arc<boost::Streams>>) -> Self {
-        Self { tx, addr, queued, held: Some((Default::default(), outgoing)), boost }
+    pub(crate) fn new(tx: mpsc::UnboundedSender<Outbound>, addr: SocketAddr, link: Arc<Link>, outgoing: Arc<Outgoing>, boost: Option<Arc<boost::Streams>>) -> Self {
+        Self { tx, addr, link, held: Some((Default::default(), outgoing)), boost }
     }
 
     /// A connection that discards everything, for tests of main-thread logic.
     pub fn detached() -> (Self, mpsc::UnboundedReceiver<Outbound>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { tx, addr: SocketAddr::from(([127, 0, 0, 1], 0)), queued: Arc::new(AtomicUsize::new(0)), held: None, boost: None }, rx)
+        (Self { tx, addr: SocketAddr::from(([127, 0, 0, 1], 0)), link: Default::default(), held: None, boost: None }, rx)
     }
 
     fn push(&self, message: Outbound, size: usize) {
-        if self.queued.fetch_add(size, Ordering::Relaxed) > MAX_QUEUED_BYTES {
+        if self.link.queued.fetch_add(size, Ordering::Relaxed) > MAX_QUEUED_BYTES {
             // The client is not reading; closing is the only way to bound memory.
             let _ = self.tx.send(Outbound::Close(None));
+            self.link.closing.notify_one();
             return;
         }
         match &self.held {
@@ -245,9 +279,14 @@ impl PlayerConn {
     /// Queues a chunk's shared frame: over one of the extra connections of a client with the
     /// Paper-RS Boost mod (with a marker here to keep it in order), else here.
     pub fn send_chunk(&self, frame: Arc<Vec<u8>>) {
-        if let Some(seq) = self.boost.as_ref().and_then(|b| b.send(&frame)) {
-            self.send_payload(boost::marker(seq).into());
-            return;
+        if let Some(boost) = &self.boost {
+            // Waiting in a stream it counts like the rest, until the stream takes it.
+            self.link.queued.fetch_add(frame.len(), Ordering::Relaxed);
+            if let Some(seq) = boost.send(&frame) {
+                self.send_payload(boost::marker(seq).into());
+                return;
+            }
+            self.link.taken(frame.len());
         }
         self.send_framed(frame);
     }
@@ -269,6 +308,7 @@ impl PlayerConn {
         // What was held for the player goes first.
         self.flush();
         let _ = self.tx.send(Outbound::Close(Some(payload.into())));
+        self.link.closing.notify_one();
     }
 
     pub fn is_closed(&self) -> bool {

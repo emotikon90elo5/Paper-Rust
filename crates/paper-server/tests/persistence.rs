@@ -46,12 +46,12 @@ fn worlds_and_players_survive_a_restart() {
     server.handle.console_command("gamemode survival Alice");
     server.handle.console_command("time set 1000");
     wait_for(&server, "the commands", move |s| s.worlds[0].block_at(10, -60, 10) == Some(gold) && s.players.values().all(|p| p.game_mode == paper_server::config::GameMode::Survival));
-    alice.move_to(12.5, -60.0, 12.5);
+    alice.walk_to(12.5, -60.0, 12.5);
     wait_for(&server, "the move", |s| s.players.values().all(|p| p.loc.x == 12.5));
     // Explore a little so chunks away from spawn are generated (and must be saved too).
-    alice.move_to(60.5, -60.0, 12.5);
+    alice.walk_to(60.5, -60.0, 12.5);
     wait_for(&server, "the second move", |s| s.players.values().all(|p| p.loc.x == 60.5));
-    alice.move_to(12.5, -60.0, 12.5);
+    alice.walk_to(12.5, -60.0, 12.5);
     wait_for(&server, "the move back", |s| s.players.values().all(|p| p.loc.x == 12.5));
     let generated = server.handle.run(|s| s.worlds[0].loaded_chunk_count()).unwrap();
     server.stop();

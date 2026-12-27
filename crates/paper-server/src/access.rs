@@ -2,10 +2,16 @@
 //! `whitelist.json`, `banned-players.json`, `banned-ips.json`).
 
 use crate::config::ServerProperties;
+use crate::world::storage::write_atomically;
+use anyhow::Result;
 use paper_protocol::text::Component;
 use paper_protocol::types::GameProfile;
+use parking_lot::RwLock;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -83,54 +89,92 @@ fn in_force(expires: &str) -> bool {
     }
 }
 
+const OPS: &str = "ops.json";
+const WHITELIST: &str = "whitelist.json";
+const BANNED_PLAYERS: &str = "banned-players.json";
+const BANNED_IPS: &str = "banned-ips.json";
+
 #[derive(Debug, Default)]
 pub struct AccessLists {
     root: PathBuf,
+    /// Files that are there but could not be read. They are never written, so whoever repairs
+    /// one still has all of it; it is read again before the list is next used or changed (see
+    /// [`Self::reread`]).
+    unreadable: BTreeSet<&'static str>,
     pub ops: Vec<OpEntry>,
     pub whitelist: Vec<WhitelistEntry>,
     pub banned_players: Vec<BanEntry>,
     pub banned_ips: Vec<IpBanEntry>,
 }
 
-fn load_list<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
+/// Reads a list. A file that does not exist, or has nothing in it, is an empty list.
+fn load_list<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     match fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => Vec::new(),
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            log::warn!("Could not read {}: {e}. The file is left untouched and treated as empty.", path.display());
-            Vec::new()
-        }),
-        Err(_) => Vec::new(),
+        Ok(text) if text.trim().is_empty() => Ok(Vec::new()),
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
     }
 }
 
+/// Writes a list whole or not at all: a crash leaves the old file or the new one.
 fn save_list<T: Serialize>(path: &Path, list: &[T]) {
-    match serde_json::to_string_pretty(list) {
-        Ok(text) => {
-            if let Err(e) = fs::write(path, text) {
-                log::warn!("Could not write {}: {e}", path.display());
-            }
-        }
-        Err(e) => log::warn!("Could not serialise {}: {e}", path.display()),
+    // A link stays one: the file it leads to is replaced.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let written = serde_json::to_vec_pretty(list).map_err(Into::into).and_then(|bytes| write_atomically(&target, &bytes));
+    if let Err(e) = written {
+        log::warn!("Could not write {}: {e:#}", path.display());
     }
 }
 
 impl AccessLists {
     /// Loads the lists from `root`, creating empty files for those that do not exist.
     pub fn load(root: &Path) -> Self {
-        let lists = Self {
-            root: root.to_path_buf(),
-            ops: load_list(&root.join("ops.json")),
-            whitelist: load_list(&root.join("whitelist.json")),
-            banned_players: load_list(&root.join("banned-players.json")),
-            banned_ips: load_list(&root.join("banned-ips.json")),
-        };
-        for (file, missing) in [("ops.json", true), ("whitelist.json", true), ("banned-players.json", true), ("banned-ips.json", true)] {
+        let mut lists = Self { root: root.to_path_buf(), unreadable: [OPS, WHITELIST, BANNED_PLAYERS, BANNED_IPS].into(), ..Self::default() };
+        lists.reread();
+        for file in [OPS, WHITELIST, BANNED_PLAYERS, BANNED_IPS] {
             let path = root.join(file);
-            if missing && !path.exists() {
+            if !lists.unreadable.contains(file) && !path.exists() {
                 let _ = fs::write(&path, "[]");
             }
         }
+        for file in &lists.unreadable {
+            let meanwhile = match *file {
+                OPS => "nobody is an operator",
+                WHITELIST => "nobody counts as whitelisted",
+                _ => "only operators may join, as it cannot be told who is banned",
+            };
+            log::error!("Until {file} is repaired (no restart is needed), {meanwhile}. The file is left as it is, and changes to the list are not saved.");
+        }
         lists
+    }
+
+    /// Reads the files again that could not be read, in case they were repaired. Bans made
+    /// meanwhile are kept, and saved; of the other lists the file has the last word.
+    fn reread(&mut self) {
+        fn retry<T: DeserializeOwned + Serialize>(root: &Path, unreadable: &mut BTreeSet<&'static str>, file: &'static str, list: &mut Vec<T>, same: Option<fn(&T, &T) -> bool>) {
+            if !unreadable.contains(file) {
+                return;
+            }
+            let path = root.join(file);
+            match load_list(&path) {
+                Ok(read) => {
+                    unreadable.remove(file);
+                    let added = std::mem::replace(list, read);
+                    if let Some(same) = same.filter(|_| !added.is_empty()) {
+                        list.retain(|old| !added.iter().any(|new| same(old, new)));
+                        list.extend(added);
+                        save_list(&path, list);
+                    }
+                }
+                Err(e) => log::error!("Could not read {}: {e:#}", path.display()),
+            }
+        }
+        let Self { root, unreadable, ops, whitelist, banned_players, banned_ips } = self;
+        retry(root, unreadable, OPS, ops, None);
+        retry(root, unreadable, WHITELIST, whitelist, None);
+        retry(root, unreadable, BANNED_PLAYERS, banned_players, Some(|a, b| a.uuid == b.uuid));
+        retry(root, unreadable, BANNED_IPS, banned_ips, Some(|a, b| a.ip == b.ip));
     }
 
     /// Lists that are never written to disk (tests).
@@ -142,23 +186,28 @@ impl AccessLists {
         !self.root.as_os_str().is_empty()
     }
 
-    fn save_ops(&self) {
-        if self.persistent() {
-            save_list(&self.root.join("ops.json"), &self.ops);
+    fn save<T: Serialize>(&self, file: &'static str, list: &[T]) {
+        if self.unreadable.contains(file) {
+            log::error!("{file} could not be read, so the change to it is not saved");
+        } else if self.persistent() {
+            save_list(&self.root.join(file), list);
         }
+    }
+
+    fn save_ops(&self) {
+        self.save(OPS, &self.ops);
     }
 
     fn save_whitelist(&self) {
-        if self.persistent() {
-            save_list(&self.root.join("whitelist.json"), &self.whitelist);
-        }
+        self.save(WHITELIST, &self.whitelist);
     }
 
-    fn save_bans(&self) {
-        if self.persistent() {
-            save_list(&self.root.join("banned-players.json"), &self.banned_players);
-            save_list(&self.root.join("banned-ips.json"), &self.banned_ips);
-        }
+    fn save_banned_players(&self) {
+        self.save(BANNED_PLAYERS, &self.banned_players);
+    }
+
+    fn save_banned_ips(&self) {
+        self.save(BANNED_IPS, &self.banned_ips);
     }
 
     /// Operator permission level of a player (0 if not an operator).
@@ -168,6 +217,7 @@ impl AccessLists {
 
     /// Makes a player an operator. Returns `false` if they already were one.
     pub fn op(&mut self, uuid: Uuid, name: &str, level: u8) -> bool {
+        self.reread();
         if self.ops.iter().any(|op| op.uuid == uuid) {
             return false;
         }
@@ -178,6 +228,7 @@ impl AccessLists {
 
     /// Removes operator status. Returns `false` if the player was not an operator.
     pub fn deop(&mut self, uuid: Uuid) -> bool {
+        self.reread();
         let before = self.ops.len();
         self.ops.retain(|op| op.uuid != uuid);
         let changed = self.ops.len() != before;
@@ -197,6 +248,7 @@ impl AccessLists {
     }
 
     pub fn whitelist_add(&mut self, uuid: Uuid, name: &str) -> bool {
+        self.reread();
         if self.is_whitelisted(uuid) {
             return false;
         }
@@ -206,6 +258,7 @@ impl AccessLists {
     }
 
     pub fn whitelist_remove(&mut self, name: &str) -> bool {
+        self.reread();
         let before = self.whitelist.len();
         self.whitelist.retain(|e| !e.name.eq_ignore_ascii_case(name));
         let changed = self.whitelist.len() != before;
@@ -217,11 +270,22 @@ impl AccessLists {
 
     pub fn reload_whitelist(&mut self) {
         if self.persistent() {
-            self.whitelist = load_list(&self.root.join("whitelist.json"));
+            match load_list(&self.root.join(WHITELIST)) {
+                Ok(list) => {
+                    self.whitelist = list;
+                    self.unreadable.remove(WHITELIST);
+                }
+                // The list as it was still says who may join.
+                Err(e) => {
+                    self.unreadable.insert(WHITELIST);
+                    log::error!("Could not read {WHITELIST}: {e:#}. The whitelist stays as it was, and changes to it are not saved until the file is repaired.");
+                }
+            }
         }
     }
 
     pub fn ban(&mut self, uuid: Uuid, name: &str, source: &str, reason: Option<&str>) -> bool {
+        self.reread();
         if self.banned_players.iter().any(|b| b.uuid == uuid && in_force(&b.expires)) {
             return false;
         }
@@ -234,42 +298,53 @@ impl AccessLists {
             expires: default_expires(),
             reason: reason.map_or_else(default_reason, str::to_owned),
         });
-        self.save_bans();
+        self.save_banned_players();
         true
     }
 
     pub fn pardon(&mut self, name: &str) -> bool {
+        self.reread();
         let before = self.banned_players.len();
         self.banned_players.retain(|b| !b.name.eq_ignore_ascii_case(name));
         let changed = self.banned_players.len() != before;
         if changed {
-            self.save_bans();
+            self.save_banned_players();
         }
         changed
     }
 
     pub fn ban_ip(&mut self, ip: &str, source: &str, reason: Option<&str>) -> bool {
+        self.reread();
         if self.banned_ips.iter().any(|b| b.ip == ip && in_force(&b.expires)) {
             return false;
         }
         self.banned_ips.retain(|b| b.ip != ip);
         self.banned_ips.push(IpBanEntry { ip: ip.to_owned(), created: now_string(), source: source.to_owned(), expires: default_expires(), reason: reason.map_or_else(default_reason, str::to_owned) });
-        self.save_bans();
+        self.save_banned_ips();
         true
     }
 
     pub fn pardon_ip(&mut self, ip: &str) -> bool {
+        self.reread();
         let before = self.banned_ips.len();
         self.banned_ips.retain(|b| b.ip != ip);
         let changed = self.banned_ips.len() != before;
         if changed {
-            self.save_bans();
+            self.save_banned_ips();
         }
         changed
     }
 
+    /// [`Self::check_login`], after another look at the files that could not be read.
+    pub fn check_login_now(lists: &RwLock<Self>, profile: &GameProfile, ip: IpAddr, online: usize, props: &ServerProperties) -> Result<(), (Refusal, Component)> {
+        if !lists.read().unreadable.is_empty() {
+            lists.write().reread();
+        }
+        lists.read().check_login(profile, ip, online, props)
+    }
+
     /// Decides whether a player may log in, in the order vanilla checks: player ban,
-    /// whitelist, IP ban, player limit.
+    /// whitelist, IP ban, player limit. While a ban list cannot be read, only operators may.
     pub fn check_login(&self, profile: &GameProfile, ip: IpAddr, online: usize, props: &ServerProperties) -> Result<(), (Refusal, Component)> {
         if let Some(ban) = self.banned_players.iter().find(|b| b.uuid == profile.uuid && in_force(&b.expires)) {
             let mut message = Component::translatable("multiplayer.disconnect.banned.reason", vec![Component::text(ban.reason.clone())]);
@@ -279,6 +354,9 @@ impl AccessLists {
             return Err((Refusal::Banned, message));
         }
         let op = self.ops.iter().find(|op| op.uuid == profile.uuid);
+        if op.is_none() && (self.unreadable.contains(BANNED_PLAYERS) || self.unreadable.contains(BANNED_IPS)) {
+            return Err((Refusal::Unreadable, Component::text("The server cannot read its ban list, so only operators may join. Please tell the server's administrators.")));
+        }
         if props.white_list && op.is_none() && !self.is_whitelisted(profile.uuid) {
             return Err((Refusal::Whitelist, Component::translatable("multiplayer.disconnect.not_whitelisted", vec![])));
         }
@@ -299,6 +377,8 @@ pub enum Refusal {
     Banned,
     Whitelist,
     Full,
+    /// A ban list could not be read.
+    Unreadable,
 }
 
 impl Refusal {
@@ -307,6 +387,7 @@ impl Refusal {
             Refusal::Banned => "KICK_BANNED",
             Refusal::Whitelist => "KICK_WHITELIST",
             Refusal::Full => "KICK_FULL",
+            Refusal::Unreadable => "KICK_OTHER",
         }
     }
 }
@@ -377,5 +458,44 @@ mod tests {
         assert_eq!(ops[0].level, 4);
         let bans: Vec<BanEntry> = serde_json::from_str(r#"[{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Notch","created":"2024-01-01 00:00:00 +0000","source":"Server","expires":"forever","reason":"x"}]"#).unwrap();
         assert_eq!(bans[0].reason, "x");
+    }
+
+    #[test]
+    fn an_unreadable_list_is_kept_and_lets_nobody_in() {
+        let root = std::env::temp_dir().join(format!("paper-rs-access-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let (steve, alex, admin) = (profile(1, "Steve"), profile(2, "Alex"), profile(3, "Admin"));
+        AccessLists::load(&root).op(admin.uuid, "Admin", 4);
+        AccessLists::load(&root).ban(steve.uuid, "Steve", "Console", None);
+        AccessLists::load(&root).whitelist_add(alex.uuid, "Alex");
+        let (bans, whitelist) = (root.join(BANNED_PLAYERS), root.join(WHITELIST));
+        let whole = fs::read_to_string(&bans).unwrap();
+        let broken = whole.replacen('}', "},", 1);
+        fs::write(&bans, &broken).unwrap();
+
+        // Who is banned is not known: only operators join, and banning does not lose the rest.
+        let lists = RwLock::new(AccessLists::load(&root));
+        let check = |p: &GameProfile| AccessLists::check_login_now(&lists, p, ip, 0, &props(&[]));
+        assert_eq!(check(&steve).unwrap_err().0, Refusal::Unreadable);
+        assert_eq!(check(&alex).unwrap_err().0, Refusal::Unreadable);
+        assert!(check(&admin).is_ok());
+        assert!(lists.write().ban(alex.uuid, "Alex", "Console", None));
+        assert_eq!(fs::read_to_string(&bans).unwrap(), broken, "left as it was");
+
+        // Repaired, it counts again without a restart, with the ban made meanwhile.
+        fs::write(&bans, &whole).unwrap();
+        assert_eq!(check(&steve).unwrap_err().0, Refusal::Banned);
+        assert_eq!(check(&alex).unwrap_err().0, Refusal::Banned);
+        assert_eq!(AccessLists::load(&root).banned_players.len(), 2);
+
+        // A whitelist that does not reload stays as it was, in memory and on disk.
+        fs::write(&whitelist, "[{").unwrap();
+        lists.write().reload_whitelist();
+        assert!(lists.read().is_whitelisted(alex.uuid));
+        assert!(lists.write().whitelist_add(admin.uuid, "Admin"));
+        assert_eq!(fs::read_to_string(&whitelist).unwrap(), "[{");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
