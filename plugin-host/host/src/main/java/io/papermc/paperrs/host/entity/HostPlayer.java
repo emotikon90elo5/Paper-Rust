@@ -143,9 +143,12 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     // --- persistent data ------------------------------------------------------------------------
 
+    /** The container last read, kept as long as this object (see {@link Entities#data}). */
+    private volatile io.papermc.paperrs.host.item.@Nullable HostPersistentDataContainer pdc;
+
     @Override
     public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
-        return Entities.data(this.server, Values.of("player", this.getUniqueId().toString()), this.getUniqueId());
+        return this.pdc = Entities.data(this.server, Values.of("player", this.uuid.toString()), this.uuid, this.entityId, this.pdc);
     }
 
     // --- vehicles ------------------------------------------------------------------------------

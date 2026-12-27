@@ -467,12 +467,16 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             };
             Ok(Value::Bool(server.hurt_entity(world, id, damage, amount)))
         }
-        // A player's or entity's persistent data container, as network NBT.
+        // A player's or entity's persistent data container, as network NBT (no bytes when it
+        // holds nothing); null when there is no such player or entity (any more).
         "entity.pdc" => {
             let Some(id) = target_id(server, args.get("target")) else { return Ok(Value::Null) };
             let pdc = match server.players.get(&id) {
                 Some(p) => p.pdc.clone(),
-                None => world_of(server, id).and_then(|w| server.worlds[w].entities.get(&id)).and_then(|e| e.pdc.clone()),
+                None => match world_of(server, id).and_then(|w| server.worlds[w].entities.get(&id)) {
+                    Some(e) => e.pdc.clone(),
+                    None => return Ok(Value::Null),
+                },
             };
             Ok(match pdc {
                 Some(c) => {
@@ -480,11 +484,16 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                     paper_nbt::write_network_compound(&mut out, &c);
                     Value::Bytes(out)
                 }
-                None => Value::Null,
+                None => Value::Bytes(Vec::new()),
             })
         }
+        // `id`: the entity id the container was read for. A container a plugin kept from
+        // before the player joined again must not replace what the player has now.
         "entity.set_pdc" => {
             let Some(id) = target_id(server, args.get("target")) else { return Ok(Value::Bool(false)) };
+            if args.i32("id").is_some_and(|read_for| read_for != id) {
+                return Ok(Value::Bool(false));
+            }
             let pdc = match args.get("data") {
                 Value::Bytes(b) if !b.is_empty() => match paper_nbt::read_network(&mut b.as_slice(), 2 * 1024 * 1024) {
                     Ok(Some(paper_nbt::Tag::Compound(c))) => Some(c),

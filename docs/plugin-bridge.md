@@ -410,7 +410,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `entity.shear` / `entity.breed_item` | `id` (a sheep; answers the state) / `id`, `item` (answers whether the animal is bred with it) |
 | `entity.add_passenger` / `entity.remove_passenger` / `entity.eject` | `id`, `passenger` (`{player}`/`{entity}`) / `id`, `passenger` / `id` (answers whether anything changed) |
 | `entity.leave_vehicle` | `rider` (`{player}`/`{entity}`) (answers whether it was riding) |
-| `entity.pdc` / `entity.set_pdc` | `target` (`{player}`/`{entity}`) / `target`, `data` (network NBT bytes, empty to clear): a persistent data container, saved with the player or entity as `BukkitValues` |
+| `entity.pdc` / `entity.set_pdc` | `target` (`{player}`/`{entity}`) / `target`, `id`, `data` (network NBT bytes, empty to clear; `entity.pdc` answers null when there is no such entity): a persistent data container, read for the entity id `id` and written only while the target still has it, saved with the player or entity as `BukkitValues` |
 | `entity.teleport` / `entity.remove` | `id`, `world`, `x`, `y`, `z`, `yaw`, `pitch` / `id` |
 | `entity.damage` | `id` (also of a player), `amount`, `source` (`{player}`/`{entity}`) |
 | `entity.add_effect` | `id` (also of a player), `effect`, `duration` (-1 infinite), `amplifier`, `ambient`, `particles`, `icon` (answers whether it took) |

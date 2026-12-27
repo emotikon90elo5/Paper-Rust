@@ -16,15 +16,22 @@ import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
-import org.bukkit.persistence.PersistentDataContainer;
 import org.jetbrains.annotations.Nullable;
 
 /** Entity objects for the server's entity states and references. */
 public final class Entities {
     /** One object per entity while plugins hold it, so identity comparisons work. */
     private static final Map<Integer, WeakReference<Entity>> KNOWN = new ConcurrentHashMap<>();
-    /** Persistent data of entities, kept in memory (entities are not saved yet). */
-    private static final Map<UUID, HostPersistentDataContainer> DATA = new ConcurrentHashMap<>();
+    /** The persistent data containers plugins hold, so all that use one see the same. */
+    private static final Map<UUID, Data> DATA = new ConcurrentHashMap<>();
+
+    /**
+     * A container read from the server for entity {@code id}. An entity whose chunk was
+     * unloaded comes back with the same UUID but another id, and with the data the server
+     * saved: that is another container, as is a player's after joining again.
+     */
+    private record Data(int id, WeakReference<HostPersistentDataContainer> container) {
+    }
 
     private Entities() {
     }
@@ -145,27 +152,52 @@ public final class Entities {
     }
 
     /**
-     * The persistent data of a player or entity (named by {@code ref}): loaded from the server,
-     * which saves it with the player or entity ({@code BukkitValues}), and sent back after
-     * every change.
+     * The persistent data of a player or entity (named by {@code ref}, now with entity id
+     * {@code id}): loaded from the server, which saves it with the player or entity
+     * ({@code BukkitValues}), and sent back after every change. The caller keeps the container
+     * and passes it as {@code held} next time: it is what is left when the server no longer
+     * has the entity.
      */
-    public static PersistentDataContainer data(final CraftServer server, final Map<String, Object> ref, final UUID uuid) {
-        return DATA.computeIfAbsent(uuid, u -> {
-            HostPersistentDataContainer pdc = new HostPersistentDataContainer();
-            if (server.call("entity.pdc", Values.of("target", ref)) instanceof byte[] saved && saved.length > 0) {
-                try {
-                    pdc = new HostPersistentDataContainer(io.papermc.paperrs.host.item.Nbt.readCompound(saved));
-                } catch (final RuntimeException e) {
-                    pdc = new HostPersistentDataContainer();
-                }
+    public static HostPersistentDataContainer data(final CraftServer server, final Map<String, Object> ref, final UUID uuid, final int id, final @Nullable HostPersistentDataContainer held) {
+        final Data known = DATA.get(uuid);
+        if (known != null && known.id() == id) {
+            final HostPersistentDataContainer container = known.container().get();
+            if (container != null) {
+                return container;
             }
-            final HostPersistentDataContainer container = pdc;
-            return container.onChange(() -> server.call("entity.set_pdc", Values.of("target", ref, "data", container.isEmpty() ? new byte[0] : io.papermc.paperrs.host.item.Nbt.writeCompound(container.tags()))));
+        }
+        if (!(server.call("entity.pdc", Values.of("target", ref)) instanceof byte[] saved)) {
+            return held != null ? held : new HostPersistentDataContainer();
+        }
+        HostPersistentDataContainer read = new HostPersistentDataContainer();
+        if (saved.length > 0) {
+            try {
+                read = new HostPersistentDataContainer(io.papermc.paperrs.host.item.Nbt.readCompound(saved));
+            } catch (final RuntimeException e) {
+                read = new HostPersistentDataContainer();
+            }
+        }
+        final HostPersistentDataContainer container = read;
+        container.onChange(() -> server.call("entity.set_pdc", Values.of("target", ref, "id", id, "data", container.isEmpty() ? new byte[0] : io.papermc.paperrs.host.item.Nbt.writeCompound(container.tags()))));
+        // Another thread may have read it meanwhile: the first one counts.
+        final HostPersistentDataContainer[] first = {container};
+        DATA.compute(uuid, (u, other) -> {
+            final HostPersistentDataContainer theirs = other == null || other.id() != id ? null : other.container().get();
+            if (theirs != null) {
+                first[0] = theirs;
+                return other;
+            }
+            return new Data(id, new WeakReference<>(container));
         });
+        if (DATA.size() > 4096) {
+            DATA.values().removeIf(data -> data.container().get() == null);
+        }
+        return first[0];
     }
 
     /** Forget everything (the plugin host is going away). */
     public static void clear() {
         KNOWN.clear();
+        DATA.clear();
     }
 }
