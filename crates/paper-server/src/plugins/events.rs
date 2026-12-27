@@ -658,7 +658,8 @@ pub fn on_block_place(server: &mut Server, id: i32, world: usize, pos: BlockPos,
 pub enum MoveOutcome {
     Allow,
     Cancel,
-    Redirect(crate::server::player::Location),
+    /// To another place, perhaps in another world.
+    Redirect(usize, crate::server::player::Location),
 }
 
 /// A player moved (only fired if a plugin listens for `PlayerMoveEvent`).
@@ -681,10 +682,12 @@ pub fn on_move(server: &mut Server, id: i32, from: crate::server::player::Locati
                     yaw: t.f64("yaw").map_or(to.yaw, |v| v as f32),
                     pitch: t.f64("pitch").map_or(to.pitch, |v| v as f32),
                 };
-                if target == to {
+                let current = server.players.get(&id).map_or(0, |p| p.world);
+                let world = t.str("world").and_then(|name| server.worlds.iter().position(|w| w.name == name)).unwrap_or(current);
+                if target == to && world == current {
                     MoveOutcome::Allow
                 } else {
-                    MoveOutcome::Redirect(target)
+                    MoveOutcome::Redirect(world, target)
                 }
             }
             _ => MoveOutcome::Allow,

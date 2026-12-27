@@ -1634,7 +1634,7 @@ public final class HostEvents {
                     yield Values.of("cancelled", true);
                 }
                 final Location target = event.getTo();
-                yield target.equals(to) ? Values.of() : Values.of("to", Values.of("x", target.getX(), "y", target.getY(), "z", target.getZ(),
+                yield target.equals(to) ? Values.of() : Values.of("to", Values.of("world", (target.getWorld() == null ? player.getWorld() : target.getWorld()).getName(), "x", target.getX(), "y", target.getY(), "z", target.getZ(),
                     "yaw", (double) target.getYaw(), "pitch", (double) target.getPitch()));
             }
             case "event.game_mode_change" -> {

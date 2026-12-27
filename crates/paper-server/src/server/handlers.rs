@@ -342,8 +342,18 @@ impl Server {
                     self.teleport(id, from);
                     return;
                 }
-                crate::plugins::events::MoveOutcome::Redirect(target) => {
-                    self.teleport(id, target);
+                crate::plugins::events::MoveOutcome::Redirect(world, target) => {
+                    // A teleport from where the player was, which plugins may still refuse
+                    // (then the move just does not happen).
+                    if let Some(p) = self.players.get_mut(&id).filter(|p| p.loc == to) {
+                        p.loc = old_loc;
+                        p.on_ground = was_on_ground;
+                    }
+                    if !self.teleport_for(id, world, target, "PLUGIN") {
+                        if let Some(at) = self.players.get(&id).map(|p| p.loc) {
+                            self.teleport(id, at);
+                        }
+                    }
                     return;
                 }
             }
