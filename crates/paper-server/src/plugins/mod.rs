@@ -160,6 +160,8 @@ pub struct HostConnection {
     retiring: AtomicBool,
     slow_call: Duration,
     child: Mutex<Option<Child>>,
+    /// The connection itself, to cut it off whatever its reader and writer are doing.
+    socket: TcpStream,
     to_main: Sender<MainTask>,
     stats: Mutex<BridgeStats>,
     /// Calls the host does not wait for, being run (see `serve_sync`).
@@ -367,18 +369,30 @@ impl HostConnection {
     /// Stops the host process if it is still running.
     pub fn kill(&self) {
         self.closed.store(true, Ordering::Relaxed);
-        if let Some(mut child) = self.child.lock().take() {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = child.try_wait() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            // (Not locked while sleeping: `kill_now` may come from another thread.)
+            match self.child.lock().as_mut().map(Child::try_wait) {
+                Some(Ok(None) | Err(_)) => {}
+                Some(Ok(Some(_))) | None => return,
             }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(mut child) = self.child.lock().take() {
             log::warn!("The plugin host did not exit; killing it");
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+
+    /// Kills the host process at once and cuts the connection, from any thread. A call the
+    /// main thread is waiting in (a plugin that hangs) fails with `Disconnected`, so the
+    /// server goes on without the host.
+    pub fn kill_now(&self) {
+        if let Some(child) = self.child.lock().as_mut() {
+            let _ = child.kill();
+        }
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -598,6 +612,7 @@ fn start_with(server: &mut Server, launcher: &Launcher) -> Result<()> {
         bail!("plugin host speaks bridge protocol {:?}, this server speaks {PROTOCOL_VERSION}", hello.i64("protocol"));
     }
     reader.set_read_timeout(None)?;
+    let socket = stream.try_clone()?;
     let mut writer = BufWriter::with_capacity(64 * 1024, stream);
     write_frame(&mut writer, &Frame::Welcome(api::welcome(server)))?;
     writer.flush()?;
@@ -616,6 +631,7 @@ fn start_with(server: &mut Server, launcher: &Launcher) -> Result<()> {
         retiring: AtomicBool::new(false),
         slow_call: Duration::from_millis(settings.slow_call_warning_millis.max(1)),
         child: Mutex::new(child),
+        socket,
         to_main: server.shared.to_main.clone(),
         stats: Mutex::new(BridgeStats::default()),
         unwaited: std::sync::atomic::AtomicU32::new(0),
@@ -624,6 +640,7 @@ fn start_with(server: &mut Server, launcher: &Launcher) -> Result<()> {
     let reader_conn = conn.clone();
     std::thread::Builder::new().name("Plugin Bridge Reader".into()).spawn(move || reader_loop(reader_conn, reader, main_tx, async_tx, to_main))?;
     server.plugins = Some(conn.clone());
+    *server.shared.running_host.lock() = Some(conn.clone());
 
     // The host knows the players handed over in WELCOME (after `/reload`).
     for id in server.player_order.clone() {
@@ -715,11 +732,13 @@ pub fn shutdown(server: &mut Server) {
     }
     conn.kill();
     server.plugins = None;
+    *server.shared.running_host.lock() = None;
 }
 
 /// Reacts to the host process going away unexpectedly.
 pub fn host_died(server: &mut Server, reason: &str) {
     server.plugins = None;
+    *server.shared.running_host.lock() = None;
     *server.shared.plugin_host.write() = None;
     server.plugin_commands.clear();
     server.java_events.clear();

@@ -131,6 +131,9 @@ pub struct Shared {
     pub bound_port: AtomicI32,
     /// The plugin host, for events fired from network threads (status ping, pre-login).
     pub plugin_host: RwLock<Option<Arc<crate::plugins::HostConnection>>>,
+    /// The plugin host as long as it runs, also while the server starts or stops it (when
+    /// `plugin_host` is empty): the one to kill if a plugin hangs.
+    pub running_host: parking_lot::Mutex<Option<Arc<crate::plugins::HostConnection>>>,
     /// Players' packets held back until the main thread next flushes.
     pub outgoing: Arc<Outgoing>,
     /// Logins with the Paper-RS Boost mod whose extra connections may still come.

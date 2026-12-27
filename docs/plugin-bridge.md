@@ -23,6 +23,11 @@ line per log line, and anything else (a plugin printing to `System.out`) is logg
 If the host dies, the server stops (the default, since protection plugins would be gone
 silently) or, with `on-host-crash = "continue"`, keeps running without plugins.
 
+A plugin that hangs on the host's main thread stops the server too: it waits for the answer
+as long as it takes, since a plugin may just be slow (it logs a warning), and asking it to
+stop waits as well. A second Ctrl-C or SIGTERM kills the host at once, without `onDisable`,
+and the server saves the worlds and stops.
+
 ## `/reload`
 
 Paper reloads plugins inside its JVM. Paper-RS restarts the plugin host instead:

@@ -38,6 +38,8 @@ struct Seen {
     results: Mutex<HashMap<String, Value>>,
     /// Open the custom menu again when it is closed (once).
     reopen: std::sync::atomic::AtomicBool,
+    /// The `hang` command runs (it never returns).
+    hung: std::sync::atomic::AtomicBool,
 }
 
 struct FakeHost {
@@ -124,7 +126,7 @@ impl FakeHost {
         match method {
             "host.load" => bmap! {
                 "plugins" => Self::plugin_list(false),
-                "commands" => Value::List(vec!["hello".into(), "fakeplugin:hello".into(), "crash".into(), "api".into()]),
+                "commands" => Value::List(vec!["hello".into(), "fakeplugin:hello".into(), "crash".into(), "hang".into(), "api".into()]),
                 "events" => Value::List(vec![
                     "PlayerCommandPreprocessEvent".into(), "BlockBreakEvent".into(), "AsyncChatEvent".into(), "PlayerMoveEvent".into(), "ServerCommandEvent".into(),
                     "InventoryOpenEvent".into(), "InventoryClickEvent".into(), "InventoryCloseEvent".into(), "InventoryDragEvent".into(),
@@ -178,6 +180,12 @@ impl FakeHost {
                 let command = args.str("command").unwrap().to_owned();
                 if let Some(area) = command.strip_prefix("api ") {
                     self.api(&sender, area);
+                }
+                if command == "hang" {
+                    self.seen.hung.store(true, Ordering::Relaxed);
+                    loop {
+                        std::thread::park();
+                    }
                 }
                 if command.starts_with("hello") || command.starts_with("fakeplugin:hello") {
                     // Ask the server for the player's state, then answer, then run a vanilla command
@@ -658,4 +666,45 @@ fn server_stops_when_the_host_dies_by_default() {
     alice.command("crash");
     assert!(alice.wait_closed(TIMEOUT), "the server shuts down and disconnects players");
     server.wait();
+}
+
+#[test]
+fn a_server_whose_plugin_hangs_can_be_stopped_and_saves_the_world() {
+    let dir = std::env::temp_dir().join(format!("paper-rs-hung-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let seen = Arc::new(Seen::default());
+    let root = dir.clone();
+    let server = start_server_with_host(move |c| c.root = root, fake_launcher(seen.clone()));
+    let at = BlockPos::new(3, 100, 3);
+    let diamond = paper_data::blocks::default_state("minecraft:diamond_block").unwrap();
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(QUIET);
+    assert_eq!(server.handle.run(move |s| s.set_block_and_update(0, at, diamond)), Some(true));
+
+    server.handle.console_command("hang");
+    let handle = server.handle.clone();
+    let (tx, stopped) = std::sync::mpsc::channel();
+    while !seen.hung.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.shutdown();
+    std::thread::spawn(move || {
+        server.wait();
+        let _ = tx.send(());
+    });
+    // The plugin might just be slow: asking once waits for it.
+    assert!(stopped.recv_timeout(Duration::from_secs(1)).is_err(), "the server waits for the plugin");
+    assert!(handle.kill_plugin_host());
+    stopped.recv_timeout(Duration::from_secs(20)).expect("the server stops without the plugin host");
+    assert!(!handle.kill_plugin_host(), "the plugin host is gone");
+
+    let again = start_server(|c| c.root = dir.clone());
+    let mut bob = Client::join(again.port(), "Bob");
+    bob.expect::<play::PlayerPosition>();
+    bob.drain(QUIET);
+    assert_eq!(again.handle.run(move |s| s.worlds[0].block_at(at.x, at.y, at.z)), Some(Some(diamond)), "the world was saved");
+    again.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }
