@@ -72,10 +72,23 @@ public final class Host implements Bridge.Handler {
 
     @Override
     public Object call(final String method, final Map<String, Object> args) throws Exception {
-        if (this.server != null) {
+        final CraftServer server = this.server;
+        if (server != null) {
             // The server ran in between: cached entity states are stale.
-            this.server.advanceEpoch();
+            server.advanceEpoch();
         }
+        if (server == null || !method.startsWith("event.") || !this.bridge.isMainThread()) {
+            return this.run(method, args);
+        }
+        server.eventEpoch(server.epoch());
+        try {
+            return this.run(method, args);
+        } finally {
+            server.eventEpoch(-1);
+        }
+    }
+
+    private Object run(final String method, final Map<String, Object> args) throws Exception {
         final Object result = switch (method) {
             case "host.load" -> this.load();
             case "host.post_world" -> this.postWorld();

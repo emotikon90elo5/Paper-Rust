@@ -42,7 +42,8 @@ fn flush_states_of(server: &mut Server, all: bool) {
     }
     let sent = changed.len();
     if !changed.is_empty() {
-        conn.notify("players.state", bmap! { "players" => Value::List(changed) });
+        // (What this is flushed for is sent next.)
+        conn.notify_with_next("players.state", bmap! { "players" => Value::List(changed) });
     }
     conn.count_state_flush(started.elapsed(), sent);
 }

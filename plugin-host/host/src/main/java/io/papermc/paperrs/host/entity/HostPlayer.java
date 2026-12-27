@@ -160,6 +160,11 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     @Override
     public @Nullable Entity getVehicle() {
+        // Plugins ask this on every move: no need to ask the server about a player it has just
+        // said to be on foot.
+        if (this.state.get("vehicle") == null && this.server.playersAreCurrent()) {
+            return null;
+        }
         this.refresh(this.server.call("player.state", this.args()));
         return this.state.get("vehicle") instanceof Map<?, ?> vehicle ? Entities.of(this.server, Values.map(vehicle)) : null;
     }

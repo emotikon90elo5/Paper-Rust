@@ -517,6 +517,12 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
     expect_line(&mut alice, "riding: ejected true passengers 0 inside false");
     expect_line(&mut alice, "pets: tamed true owner Alice sitting true");
     expect_line(&mut alice, "horse: domestication 42/100 jump 9");
+    let rider = alice.entity_id;
+    let held = server.handle.run(move |s| s.players[&rider].held_slot).unwrap();
+    for slot in [(held + 1) % 9, held] {
+        alice.send(&play::SetCarriedItem { slot: slot as i16 });
+    }
+    expect_line(&mut alice, "ride in event: false true false");
 
     // Persistent data is kept by the server with the player and the entity.
     alice.command("apitest pdc");

@@ -1082,7 +1082,22 @@ final class ApiTests implements Listener, CommandExecutor {
     /** A villager next to a lectern takes the job (VillagerCareerChangeEvent). */
     // --- riding and pets ------------------------------------------------------------------------
 
+    /** The next change of the held slot is the event {@link #rideInEvent} runs in. */
+    private boolean rideWhenHeld;
+
+    /** What a player rides changes while an event is handled: plugins see it at once. */
+    private void rideInEvent(final Player player) {
+        final boolean before = player.isInsideVehicle();
+        final org.bukkit.entity.Pig pig = player.getWorld().spawn(player.getLocation(), org.bukkit.entity.Pig.class);
+        pig.addPassenger(player);
+        final boolean on = player.isInsideVehicle();
+        player.leaveVehicle();
+        player.sendMessage("ride in event: " + before + " " + on + " " + player.isInsideVehicle());
+        pig.remove();
+    }
+
     private void riding(final Player player) {
+        this.rideWhenHeld = true;
         final Location at = player.getLocation().add(4, 0, 0);
         final org.bukkit.entity.Pig pig = player.getWorld().spawn(at, org.bukkit.entity.Pig.class);
         final org.bukkit.entity.Zombie zombie = player.getWorld().spawn(at, org.bukkit.entity.Zombie.class);
@@ -1644,6 +1659,10 @@ final class ApiTests implements Listener, CommandExecutor {
 
     @EventHandler
     public void onHeld(final org.bukkit.event.player.PlayerItemHeldEvent event) {
+        if (this.rideWhenHeld) {
+            this.rideWhenHeld = false;
+            this.rideInEvent(event.getPlayer());
+        }
         this.watched(event, "HELD " + event.getPreviousSlot() + " " + event.getNewSlot());
     }
 

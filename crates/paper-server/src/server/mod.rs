@@ -258,6 +258,15 @@ impl TickProfile {
     }
 }
 
+/// Whether a tick due at `next_tick` goes before the tasks still waiting, handled since
+/// `round`: when tasks (moves plugins are asked about, above all) come in as fast as they are
+/// handled, the world would stand still otherwise. They get as much time as the last tick
+/// took, and no less than a tick has, so that players' packets do not pile up behind slow
+/// ticks either.
+fn tick_goes_first(round: Instant, next_tick: Instant, now: Instant, last_tick: Duration) -> bool {
+    now >= next_tick && now.duration_since(round) >= last_tick.max(TICK)
+}
+
 pub struct Server {
     pub config: Arc<Config>,
     pub shared: Arc<Shared>,
@@ -717,6 +726,7 @@ impl Server {
     /// Runs the tick loop on the calling thread until the server is stopped.
     pub fn run(&mut self) {
         let mut next_tick = Instant::now();
+        let mut last_tick = Duration::ZERO;
         while self.running {
             // Tasks put aside while waiting for chunks come first.
             while let Some(task) = self.deferred.get_mut().pop_front() {
@@ -725,7 +735,12 @@ impl Server {
             }
             // Until the next tick is due, handle tasks the moment they arrive. What they send
             // players goes out whenever there is no task left to handle.
+            let round = Instant::now();
             loop {
+                if tick_goes_first(round, next_tick, Instant::now(), last_tick) {
+                    self.shared.outgoing.flush();
+                    break;
+                }
                 let task = match self.tasks.try_recv() {
                     Ok(task) => Ok(task),
                     Err(TryRecvError::Empty) => {
@@ -759,7 +774,8 @@ impl Server {
             self.tick();
             self.shared.outgoing.flush();
             self.profile.end_tick(start.elapsed());
-            self.stats.record(start, start.elapsed());
+            last_tick = start.elapsed();
+            self.stats.record(start, last_tick);
 
             next_tick += TICK;
             let now = Instant::now();

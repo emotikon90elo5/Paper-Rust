@@ -543,3 +543,34 @@ fn players_who_come_later_see_changed_block_entities() {
     assert!(shown.contains("minecraft:pig"), "the pig is in the packet: {shown}");
     server.stop();
 }
+
+/// Tasks that never run out (plugins asked about more moves than there is time for) do not
+/// keep the world from ticking, nor ticks the tasks from being handled.
+#[test]
+fn ticks_go_on_while_tasks_pile_up() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+    let server = start_server(|_| {});
+    let (stop, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+    let busy: Vec<_> = (0..4)
+        .map(|_| {
+            let (handle, stop, done) = (server.handle.clone(), stop.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    handle.run(|_| std::thread::sleep(Duration::from_millis(3))).unwrap();
+                    done.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let tick = || server.handle.run(|s| s.tick).unwrap();
+    let (before, handled) = (tick(), done.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_secs(2));
+    let (ticks, handled) = (tick() - before, done.load(Ordering::Relaxed) - handled);
+    stop.store(true, Ordering::Relaxed);
+    busy.into_iter().for_each(|b| b.join().unwrap());
+    assert!(ticks >= 15, "{ticks} ticks in two seconds");
+    assert!(handled >= 150, "{handled} tasks in two seconds");
+    server.stop();
+}

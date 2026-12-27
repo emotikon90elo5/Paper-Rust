@@ -184,6 +184,14 @@ impl HostConnection {
         self.closed.load(Ordering::Relaxed)
     }
 
+    /// [`Self::notify`], written out with the next frame that is sent: for what a call that
+    /// follows at once relies on.
+    pub fn notify_with_next(&self, method: &str, args: Value) {
+        if !self.closed.load(Ordering::Relaxed) {
+            let _ = write_frame(&mut *self.writer.lock(), &Frame::Notify { method: method.into(), args });
+        }
+    }
+
     /// Sends a notification to the host.
     pub fn notify(&self, method: &str, args: Value) {
         let _ = self.send(&Frame::Notify { method: method.into(), args });

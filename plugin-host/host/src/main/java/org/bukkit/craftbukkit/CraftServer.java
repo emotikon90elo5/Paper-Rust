@@ -178,7 +178,23 @@ public final class CraftServer extends AbstractServer {
         this.epoch++;
     }
 
-    /** Calls the Rust server and waits for the answer. */
+    /** The epoch the event being handled came in at; -1 outside of events. Main thread only. */
+    private long eventEpoch = -1;
+
+    /**
+     * An event came in, which the server sent every change of its players before; -1: it is
+     * over. The main thread goes on with an outer event only after a call of its own, which
+     * moved the epoch on.
+     */
+    public void eventEpoch(final long epoch) {
+        this.eventEpoch = epoch;
+    }
+
+    /** Whether the state the players here have is the server's: in an event, until a call. */
+    public boolean playersAreCurrent() {
+        return this.bridge().isMainThread() && this.eventEpoch == this.epoch;
+    }
+
     private final Map<org.bukkit.NamespacedKey, io.papermc.paperrs.host.bossbar.HostBossBar> bossBars = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
@@ -229,6 +245,7 @@ public final class CraftServer extends AbstractServer {
         return this.bridge().call(method, args);
     }
 
+    /** Calls the Rust server and waits for the answer. */
     public Object call(final String method, final Map<String, Object> args) {
         this.epoch++;
         try {
