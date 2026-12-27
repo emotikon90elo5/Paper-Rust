@@ -204,6 +204,14 @@ fn copper_golems_are_waxed_scraped_and_set_into_statues() {
     let id = golem(&server, Vec3::new(5.5, -60.0, 8.5));
     let weather = |server: &RunningServer| server.handle.run(move |s| s.worlds[0].entities[&id].mob().map(|m| (m.variant, m.copper.as_ref().unwrap().next_weathering)).unwrap()).unwrap();
     let click = |alice: &mut Client| {
+        // It strolls about: back within reach first.
+        server
+            .handle
+            .run(move |s| {
+                s.worlds[0].entities.get_mut(&id).unwrap().pos = Vec3::new(5.5, -60.0, 8.5);
+                s.worlds[0].reindex_entity(id);
+            })
+            .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         alice.send(&play::Interact { entity_id: VarInt(id), hand: VarInt(0), target: paper_protocol::types::LpVec3(0.0, 0.5, 0.0), sneaking: false });
     };
@@ -250,6 +258,7 @@ fn copper_golems_are_waxed_scraped_and_set_into_statues() {
 
     // An axe scrapes the statue clean, stage by stage, and then wakes it.
     let at = at.unwrap();
+    move_player(&server, player, at.x as f64 + 0.5, at.z as f64 - 1.5);
     hold(&server, player, Slot::of(item("minecraft:iron_axe"), 1));
     for (n, stage) in ["minecraft:weathered_copper_golem_statue", "minecraft:exposed_copper_golem_statue", "minecraft:copper_golem_statue", "minecraft:air"].into_iter().enumerate() {
         alice.send(&play::UseItemOn { hand: VarInt(0), pos: at, face: VarInt(1), cursor_x: 0.5, cursor_y: 0.5, cursor_z: 0.5, inside_block: false, world_border_hit: false, sequence: VarInt(n as i32 + 1) });
