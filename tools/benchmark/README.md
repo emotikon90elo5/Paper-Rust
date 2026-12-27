@@ -38,6 +38,24 @@ with a new world and for generation without plugins. Plugins: EssentialsX 2.22.0
 | Memory, and 1000 chickens | 2518 MB | 804 MB | 2955 MB | 1336 MB |
 | Generation, warmed up | 161/s | 330/s | 151/s | 323/s |
 
+### After the fixes of the same day
+
+At `31cf24444`, means of two runs each, files `results/*-after-fixes.jsonl`:
+
+| | Paper | Paper-RS | Paper, plugins | Paper-RS, plugins |
+| --- | ---: | ---: | ---: | ---: |
+| Start, new world | 9.7 s | 1.1 s | 14.2 s | 6.6 s |
+| Start, existing world | 8.3 s | 0.8 s | 11.8 s | 5.2 s |
+| Tick, 20 players | 14.8 ms | 7.1 ms | 17.8 and 45.1 ms | 9.5 ms |
+| Tick, and 1000 chickens | 23.1 ms | 9.2 ms | 25.6 ms | 11.7 ms |
+| Memory, and 1000 chickens | 2623 MB | 798 MB | 3055 MB | 1294 MB |
+| Generation, warmed up | 147/s | 337/s | 142/s | 330/s |
+
+Do not compare the two tables with each other: the computer was slower the second time. The
+versions from before (`564cf5992`) and after the fixes, measured in turns (old, new, new, old;
+shorter runs), had 9.0 and 8.5 ms with 20 players, 11.4 and 10.2 ms with chickens. Why one
+Paper run had 45.1 ms is not known.
+
 What to keep in mind:
 
 * Paper-RS does not have all of vanilla's mechanics yet, so it does less work in a tick.
