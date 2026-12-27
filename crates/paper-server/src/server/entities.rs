@@ -174,17 +174,35 @@ impl Server {
         false
     }
 
+    /// Where items a player drops come out: its world, and a little below its eyes.
+    pub(super) fn drop_place(&self, id: i32) -> Option<(usize, Vec3)> {
+        self.players.get(&id).map(|p| (p.world, Vec3::new(p.loc.x, p.loc.y + p.eye_height() - 0.3, p.loc.z)))
+    }
+
+    /// [`Self::player_drop`] for one of several stacks: if plugins made the player leave since
+    /// `place` was worked out (`drop_place`), the stack falls there instead of being lost.
+    pub(super) fn player_drop_from(&mut self, id: i32, place: Option<(usize, Vec3)>, stack: Slot, thrown: bool) {
+        if self.players.contains_key(&id) {
+            self.player_drop(id, stack, thrown);
+        } else if let Some((world, at)) = place {
+            self.spawn_item(world, at, stack, Vec3::new(0.0, 0.2, 0.0), 40);
+        }
+    }
+
     /// The item a player throws (Q, or dropping from the inventory screen).
     pub fn player_drop(&mut self, id: i32, stack: Slot, thrown: bool) {
+        let place = self.drop_place(id);
         if let Some(s) = stack.0.as_ref().filter(|_| thrown) {
             if let Some(name) = items::get(s.item as u32).map(|i| i.name) {
                 self.award_stat(id, "minecraft:dropped", name, s.count);
             }
             self.award_stat(id, super::stats::CUSTOM, "minecraft:drop", 1);
         }
-        let Some(player) = self.players.get(&id) else { return };
-        let world = player.world;
-        let eye = Vec3::new(player.loc.x, player.loc.y + player.eye_height() - 0.3, player.loc.z);
+        let Some((world, eye)) = self.drop_place(id) else {
+            // Gone since a plugin saw the statistics change.
+            return self.player_drop_from(id, place, stack, thrown);
+        };
+        let player = &self.players[&id];
         let mut rng = rand::thread_rng();
         let vel = if thrown {
             let (yaw, pitch) = ((player.loc.yaw as f64).to_radians(), (player.loc.pitch as f64).to_radians());
@@ -204,8 +222,9 @@ impl Server {
             }
             // Plugin hook: PlayerDropItemEvent, then the item spawns as any other
             // (`ItemSpawnEvent`; refused, it is lost). A cancelled drop goes back to the player
-            // (the held slot first, as CraftBukkit does), or stays dropped if it cannot.
-            if crate::plugins::events::on_drop_item(self, id, item, &stack) {
+            // (the held slot first, as CraftBukkit does), or stays dropped if it cannot (or if
+            // the player left meanwhile).
+            if crate::plugins::events::on_drop_item(self, id, item, &stack) || !self.players.contains_key(&id) {
                 self.keep_spawned_item(world, item);
             } else {
                 let Some(e) = self.worlds[world].entities.get_mut(&item) else { return };

@@ -445,13 +445,9 @@ pub fn on_join(server: &mut Server, id: i32, default: Component) -> Option<Compo
     }
 }
 
-/// A player left. Returns the quit message to broadcast.
+/// A player left (its window is closed already). Returns the quit message to broadcast.
 pub fn on_quit(server: &mut Server, uuid: uuid::Uuid, reason: &str, default: Component) -> Option<Component> {
     if let Some(id) = server.by_uuid.get(&uuid).copied() {
-        // InventoryCloseEvent (DISCONNECT) for an open window, before PlayerQuitEvent as in Paper.
-        if server.players.get(&id).is_some_and(|p| p.open_menu.is_some()) {
-            on_inventory_close(server, id, "DISCONNECT");
-        }
         server.scoreboards.player_left(id);
         super::bossbar::player_left(server, id);
     }

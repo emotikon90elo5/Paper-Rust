@@ -341,9 +341,17 @@ impl Server {
         let (uuid, name) = (player.uuid(), player.name().to_owned());
         // Vanilla counts the leave before the quit event (`PlayerList.remove`).
         self.award_stat(entity_id, super::stats::CUSTOM, "minecraft:leave_game", 1);
+        // The open window closes first, as in Paper, so that what was in it, in the 2x2 grid and
+        // on the cursor is saved with the player (or falls where it stood).
+        if self.players.get(&entity_id).is_some_and(|p| p.open_menu.is_some()) {
+            self.close_menu_with_reason(entity_id, false, "DISCONNECT");
+        }
+        self.put_away_menu(entity_id, false);
         // PlayerQuitEvent fires while the player is still in the game, as in Paper.
         let message = leave.unwrap_or_else(|| Component::translatable("multiplayer.player.left", vec![Component::text(name)]).color("yellow"));
         let message = crate::plugins::events::on_quit(self, uuid, reason, message);
+        // Once more, for windows and cursor items its listeners gave the player.
+        self.put_away_menu(entity_id, false);
         if let Some(player) = self.players.get(&entity_id) {
             self.save_player_data(player);
         }

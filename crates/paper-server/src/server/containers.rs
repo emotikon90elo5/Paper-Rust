@@ -530,10 +530,16 @@ impl Server {
         if reason != "OPEN_NEW" || before.is_some() {
             crate::plugins::events::on_inventory_close(self, id, reason);
             // A listener opened another window instead (the one closing is gone already).
-            if before.is_some() && window(self) != before {
+            if window(self) != before {
                 return;
             }
         }
+        self.put_away_menu(id, notify);
+    }
+
+    /// Closes the open window without telling plugins (they were told, or it is too late to).
+    /// What the player had put into it, the 2x2 grid and the cursor go back to the inventory.
+    pub(super) fn put_away_menu(&mut self, id: i32, notify: bool) {
         let Some(player) = self.players.get_mut(&id) else { return };
         let Some(menu) = player.open_menu.take() else {
             // Closing the inventory returns the 2x2 grid and the cursor to the inventory.
@@ -573,7 +579,9 @@ impl Server {
     /// Puts crafting grid items and the cursor stack back into the inventory, dropping what
     /// does not fit.
     fn return_grid_and_cursor(&mut self, id: i32, mut items: Vec<Slot>) {
+        let place = self.drop_place(id);
         let Some(player) = self.players.get_mut(&id) else { return };
+        player.drag = super::menu::Drag::default();
         for i in 1..5 {
             let s = std::mem::take(&mut player.inventory[i]);
             if !s.is_empty() {
@@ -589,7 +597,7 @@ impl Server {
             let Some(stack) = item.0.clone() else { continue };
             let left = self.add_to_inventory(id, &stack);
             if left > 0 {
-                self.player_drop(id, Slot(Some(stack.with_count(left))), false);
+                self.player_drop_from(id, place, Slot(Some(stack.with_count(left))), false);
             }
         }
     }
