@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 /// Sound categories (`SoundSource`).
 pub mod category {
+    pub const RECORDS: i32 = 2;
     pub const BLOCKS: i32 = 4;
     pub const HOSTILE: i32 = 5;
     pub const NEUTRAL: i32 = 6;
@@ -389,6 +390,9 @@ impl Server {
         }
         let broke = add_wear(worn, wear);
         if broke {
+            if let Some(info) = item.0.as_ref().and_then(|s| items::get(s.item as u32)) {
+                self.award_stat(id, "minecraft:broken", info.name, 1);
+            }
             crate::plugins::events::on_item_break(self, id, &item);
         }
         broke
@@ -564,6 +568,7 @@ impl Server {
                     let amount = if name == "minecraft:soul_campfire" { 2.0 } else { 1.0 };
                     self.hurt_player(id, Damage::new("minecraft:campfire"), amount);
                 }
+                n if n.ends_with("_cauldron") => self.inside_cauldron(world, id, *at, &area),
                 _ => {}
             }
         }
@@ -757,8 +762,13 @@ impl Server {
         }
         // As vanilla's `checkFallDamage`: the drop of this move counts, then landing applies.
         let mut landed: Option<f64> = None;
+        // A wind charge's lift is over a while after it, on the ground or in what breaks falls.
+        let lifted_long_ago = p.wind_impulse.is_some_and(|(_, at)| self.tick.saturating_sub(at) >= 40);
         if p.flying || in_water || climbing || slows_fall || slow_falling && dy <= 0.0 {
             p.fall_distance = 0.0;
+            if lifted_long_ago {
+                p.wind_impulse = None;
+            }
         } else {
             if dy < 0.0 {
                 p.fall_distance -= dy;
@@ -770,7 +780,12 @@ impl Server {
             }
             if on_ground {
                 if p.fall_distance > 0.0 {
-                    landed = Some(p.fall_distance);
+                    landed = Some(match p.wind_impulse.take() {
+                        Some((y, _)) => p.fall_distance.min((y - to.y).max(0.0)),
+                        None => p.fall_distance,
+                    });
+                } else if lifted_long_ago {
+                    p.wind_impulse = None;
                 }
                 p.fall_distance = 0.0;
             }
@@ -1293,6 +1308,7 @@ impl Server {
         p.load_timeout = 60;
         p.fire_ticks = 0;
         p.fall_distance = 0.0;
+        p.wind_impulse = None;
         p.invulnerable_time = 0;
         p.portal_time = 0;
         p.sent_health = None;
@@ -1403,6 +1419,12 @@ impl Server {
         // Snowballs, eggs, ender pearls, bottles o' enchanting and splash potions are thrown.
         if super::throwing::throwable(name).is_some() {
             self.throw_held(id, hand);
+            return;
+        }
+        if name == super::wind::WIND_CHARGE {
+            // The player turns the way the use says first (`absSnapRotationTo`).
+            (p.loc.yaw, p.loc.pitch) = (yaw, pitch);
+            self.throw_wind_charge(id, hand);
             return;
         }
         // A crossbow fires what it is loaded with, or starts charging.

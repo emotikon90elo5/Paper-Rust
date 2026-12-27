@@ -32,6 +32,7 @@ pub mod sculk;
 pub mod state;
 pub mod support;
 pub mod tripwire;
+pub mod wind;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +115,10 @@ pub enum Effect {
     Golem { pos: BlockPos },
     /// A shrieker stopped shrieking: the warden may answer (`SculkShriekerBlockEntity.tryRespond`).
     ShriekerDone { pos: BlockPos },
+    /// A note block plays and plugins listen: the server asks them before anyone hears it.
+    Note { pos: BlockPos, state: u32 },
+    /// Redstone power reached a bell: the server rings it.
+    Bell { pos: BlockPos },
     /// Something sculk can hear happened (`Level.gameEvent`); `source` is the player acting.
     GameEvent { event: &'static str, pos: BlockPos, source: Option<i32>, affected: Option<u32> },
 }
@@ -233,6 +238,8 @@ pub struct Vetting {
     pub portals: bool,
     /// TNT set off by redstone or fire.
     pub tnt: bool,
+    /// Note blocks playing.
+    pub notes: bool,
 }
 
 impl Vetting {
@@ -1006,6 +1013,7 @@ impl<'w> Level<'w> {
             Kind::Repeater | Kind::Comparator => redstone::diode_neighbor_changed(self, state, pos),
             Kind::RedstoneLamp => redstone::lamp_neighbor_changed(self, state, pos),
             Kind::NoteBlock => redstone::note_neighbor_changed(self, state, pos),
+            Kind::Bell => redstone::bell_neighbor_changed(self, state, pos),
             Kind::Door { .. } => doors::door_neighbor_changed(self, state, pos, source_block),
             Kind::Trapdoor { .. } => doors::trapdoor_neighbor_changed(self, state, pos),
             Kind::FenceGate => doors::fence_gate_neighbor_changed(self, state, pos),

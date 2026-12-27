@@ -157,6 +157,11 @@ public final class HostEvents {
         GATED.put("VehicleExitEvent", org.bukkit.event.vehicle.VehicleExitEvent.class);
         GATED.put("VehicleDamageEvent", org.bukkit.event.vehicle.VehicleDamageEvent.class);
         GATED.put("VehicleDestroyEvent", org.bukkit.event.vehicle.VehicleDestroyEvent.class);
+        GATED.put("NotePlayEvent", org.bukkit.event.block.NotePlayEvent.class);
+        // (Paper's `BellRingEvent` shares Bukkit's handler list.)
+        GATED.put("BellRingEvent", org.bukkit.event.block.BellRingEvent.class);
+        GATED.put("CauldronLevelChangeEvent", org.bukkit.event.block.CauldronLevelChangeEvent.class);
+        GATED.put("PlayerFlowerPotManipulateEvent", io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent.class);
         GATED.put("VehicleCreateEvent", org.bukkit.event.vehicle.VehicleCreateEvent.class);
         GATED.put("VehicleMoveEvent", org.bukkit.event.vehicle.VehicleMoveEvent.class);
         GATED.put("EntityPlaceEvent", org.bukkit.event.entity.EntityPlaceEvent.class);
@@ -1561,6 +1566,40 @@ public final class HostEvents {
                 final org.bukkit.event.block.BlockRedstoneEvent event = new org.bukkit.event.block.BlockRedstoneEvent(this.block(args), Values.i32(args, "old", 0), Values.i32(args, "new", 0));
                 event.callEvent();
                 yield Values.of("new", event.getNewCurrent());
+            }
+            case "event.note_play" -> {
+                // In the order of Minecraft's `NoteBlockInstrument`, as the block states name them.
+                final List<String> names = List.of("harp", "basedrum", "snare", "hat", "bass", "flute", "bell", "guitar", "chime", "xylophone", "iron_xylophone", "cow_bell",
+                    "didgeridoo", "bit", "banjo", "pling", "trumpet", "trumpet_exposed", "trumpet_oxidized", "trumpet_weathered", "zombie", "skeleton", "creeper", "dragon",
+                    "wither_skeleton", "piglin", "custom_head");
+                final org.bukkit.Instrument instrument = org.bukkit.Instrument.values()[Math.max(0, names.indexOf(Values.str(args, "instrument", "harp")))];
+                final org.bukkit.event.block.NotePlayEvent event = new org.bukkit.event.block.NotePlayEvent(this.block(args), instrument, new org.bukkit.Note(Values.i32(args, "note", 0)));
+                event.callEvent();
+                // (`Note#getId` is deprecated, and the only way back to the number.)
+                yield Values.of("cancelled", event.isCancelled(), "instrument", names.get(event.getInstrument().ordinal()), "note", (int) event.getNote().getId());
+            }
+            case "event.bell_ring" -> {
+                final org.bukkit.entity.Entity entity = args.get("entity") instanceof Map<?, ?> ref ? io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(ref)) : null;
+                final org.bukkit.block.BlockFace[] faces = {org.bukkit.block.BlockFace.DOWN, org.bukkit.block.BlockFace.UP, org.bukkit.block.BlockFace.NORTH,
+                    org.bukkit.block.BlockFace.SOUTH, org.bukkit.block.BlockFace.WEST, org.bukkit.block.BlockFace.EAST};
+                final io.papermc.paper.event.block.BellRingEvent event = new io.papermc.paper.event.block.BellRingEvent(this.block(args), faces[Values.i32(args, "face", 2)], entity);
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
+            }
+            case "event.cauldron_level" -> {
+                final org.bukkit.entity.Entity entity = args.get("entity") instanceof Map<?, ?> ref ? io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(ref)) : null;
+                final Block block = this.block(args);
+                final org.bukkit.block.BlockState state = HostBlockState.of((HostBlock) block, Values.str(args, "state", "minecraft:cauldron"));
+                final org.bukkit.event.block.CauldronLevelChangeEvent event = new org.bukkit.event.block.CauldronLevelChangeEvent(block, entity,
+                    org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason.valueOf(Values.str(args, "reason", "UNKNOWN")), state);
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled(), "state", event.getNewState().getBlockData().getAsString());
+            }
+            case "event.flower_pot" -> {
+                final io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent event = new io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent(this.player(args),
+                    this.block(args), io.papermc.paperrs.host.item.HostItemStack.fromValue(args.get("item")), Values.bool(args, "placing", true));
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
             }
             case "event.block_ignite" -> {
                 // Set by an entity (a player, lightning, a fireball's shooter, an explosion) or a

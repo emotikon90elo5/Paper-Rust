@@ -628,6 +628,7 @@ impl Server {
                 p.conn.send_payload(payload);
             }
         }
+        self.award_stat(player, "minecraft:used", item_name(&stack), 1);
         // The stick wears; a broken one leaves a fishing rod.
         let worn = if self.wear_player_item(player, slot, wear, false) { Slot::of(items::id("minecraft:fishing_rod").unwrap_or(0) as i32, 1) } else { self.players[&player].inventory[slot].clone() };
         self.set_inventory_slot(player, slot, worn);

@@ -289,6 +289,7 @@ pub enum Kind {
     RedstoneLamp,
     Observer,
     NoteBlock,
+    Bell,
     /// `by_hand`: players can open it (everything but iron).
     Door { by_hand: bool },
     Trapdoor { by_hand: bool },
@@ -369,6 +370,7 @@ fn classify(name: &str) -> Kind {
         "redstone_lamp" => return Kind::RedstoneLamp,
         "observer" => return Kind::Observer,
         "note_block" => return Kind::NoteBlock,
+        "bell" => return Kind::Bell,
         "ladder" => return Kind::Ladder,
         "target" => return Kind::TargetBlock,
         "daylight_detector" => return Kind::DaylightDetector,

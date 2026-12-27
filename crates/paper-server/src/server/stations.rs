@@ -143,7 +143,7 @@ pub fn dye_color(item: i32) -> Option<i32> {
 
 /// A banner's pattern layers (`banner_patterns`: pattern id in `minecraft:banner_pattern`,
 /// dye colour). `None` if they cannot be read (patterns written out in full).
-fn banner_layers(stack: &ItemStack) -> Option<Vec<(i32, i32)>> {
+pub(super) fn banner_layers(stack: &ItemStack) -> Option<Vec<(i32, i32)>> {
     let Some(data) = component_data(stack, "minecraft:banner_patterns") else { return Some(Vec::new()) };
     let mut r = Reader::new(data);
     let n = r.varint().ok()?;
@@ -158,7 +158,7 @@ fn banner_layers(stack: &ItemStack) -> Option<Vec<(i32, i32)>> {
     Some(out)
 }
 
-fn write_banner_layers(stack: &mut ItemStack, layers: &[(i32, i32)]) {
+pub(super) fn write_banner_layers(stack: &mut ItemStack, layers: &[(i32, i32)]) {
     let mut data = Vec::new();
     VarInt(layers.len() as i32).encode(&mut data);
     for (pattern, color) in layers {

@@ -24,6 +24,7 @@ public final class BukkitTestPlugin extends JavaPlugin implements Listener {
     public void onEnable() {
         this.saveDefaultConfig();
         this.getServer().getPluginManager().registerEvents(this, this);
+        this.getServer().getPluginManager().registerEvents(new UsableEvents(), this);
         this.getCommand("greet").setExecutor((sender, command, label, args) -> {
             final String who = args.length > 0 ? args[0] : sender.getName();
             sender.sendMessage(this.getConfig().getString("greeting", "Hi") + ", " + who + "!");

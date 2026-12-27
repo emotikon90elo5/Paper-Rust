@@ -114,6 +114,7 @@ impl Server {
             exhaustion: 0.0,
             food_timer: 0,
             fall_distance: 0.0,
+            wind_impulse: None,
             fire_ticks: 0,
             air: 300,
             invulnerable_time: 0,

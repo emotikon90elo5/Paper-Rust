@@ -330,6 +330,9 @@ pub struct Player {
     /// Ticks towards the next regeneration or starvation step.
     pub food_timer: i32,
     pub fall_distance: f64,
+    /// Thrown up by a wind charge: the height it burst at the player and the tick. Falling
+    /// back hurts only from there down (`ignoreFallDamageFromCurrentImpulse`).
+    pub wind_impulse: Option<(f64, u64)>,
     pub fire_ticks: i32,
     /// Breath in ticks (300 when full).
     pub air: i32,

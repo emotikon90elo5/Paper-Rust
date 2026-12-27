@@ -199,9 +199,10 @@ impl Server {
     }
 
     /// `tickPrecipitation`: still water freezes in cold biomes, snow piles up when it rains.
-    fn precipitation_at(&mut self, world: usize, x: i32, z: i32) {
+    pub fn precipitation_at(&mut self, world: usize, x: i32, z: i32) {
         let Some(y) = self.worlds[world].top_y(x, z) else { return };
         let (top, below) = (BlockPos::new(x, y, z), BlockPos::new(x, y - 1, z));
+        self.fill_cauldron_from_sky(world, below);
         if !self.cold_at(world, below) {
             return;
         }

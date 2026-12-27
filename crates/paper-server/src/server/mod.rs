@@ -71,6 +71,8 @@ mod weather;
 mod farming;
 pub mod brewing;
 mod spawners;
+mod usables;
+mod cauldrons;
 pub mod workstations;
 pub mod stations;
 pub mod survival;

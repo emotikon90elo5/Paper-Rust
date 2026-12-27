@@ -1827,6 +1827,67 @@ pub fn on_replenish(server: &mut Server, world: usize, id: i32, offers: Vec<crat
 // --- riding and taming -----------------------------------------------------------------------
 
 /// How plugins name a player or an entity in an event.
+/// `NotePlayEvent`: the note block at `pos` is to play `note` on `instrument`. Returns what it
+/// plays as plugins leave it, or `None` if they stop it.
+pub fn on_note_play(server: &mut Server, world: usize, pos: BlockPos, instrument: &str, note: i32) -> Option<(String, i32)> {
+    if !listens(server, "NotePlayEvent") {
+        return Some((instrument.to_owned(), note));
+    }
+    let args = bmap! { "world" => server.worlds[world].name.clone(), "x" => pos.x, "y" => pos.y, "z" => pos.z, "instrument" => instrument, "note" => note };
+    match fire(server, "NotePlayEvent", "event.note_play", args) {
+        Some(result) if result.bool("cancelled") == Some(true) => None,
+        Some(result) => Some((result.get("instrument").as_str().unwrap_or(instrument).to_owned(), result.i32("note").unwrap_or(note).clamp(0, 24))),
+        None => Some((instrument.to_owned(), note)),
+    }
+}
+
+/// `BellRingEvent`: the bell at `pos` is to ring, struck on `face` (0 down to 5 east) by `by`.
+/// Returns whether it may.
+pub fn on_bell_ring(server: &mut Server, world: usize, pos: BlockPos, face: usize, by: Option<i32>) -> bool {
+    if !listens(server, "BellRingEvent") {
+        return true;
+    }
+    let mut args = bmap! { "world" => server.worlds[world].name.clone(), "x" => pos.x, "y" => pos.y, "z" => pos.z, "face" => face as i32 };
+    if let Some(id) = by.filter(|id| server.players.contains_key(id) || server.worlds[world].entities.contains_key(id)) {
+        args.set("entity", entity_ref(server, id));
+    }
+    match fire(server, "BellRingEvent", "event.bell_ring", args) {
+        Some(result) => result.bool("cancelled") != Some(true),
+        None => true,
+    }
+}
+
+/// `CauldronLevelChangeEvent`: the cauldron at `pos` is to become `state` (`reason` as
+/// Bukkit's `ChangeReason`). Returns the block as plugins leave it, or `None` if they stop it.
+pub fn on_cauldron_level(server: &mut Server, world: usize, pos: BlockPos, by: Option<i32>, reason: &str, state: u32) -> Option<u32> {
+    if !listens(server, "CauldronLevelChangeEvent") {
+        return Some(state);
+    }
+    let mut args = bmap! { "world" => server.worlds[world].name.clone(), "x" => pos.x, "y" => pos.y, "z" => pos.z, "reason" => reason, "state" => paper_data::blocks::state_to_string(state) };
+    if let Some(id) = by.filter(|id| server.players.contains_key(id) || server.worlds[world].entities.contains_key(id)) {
+        args.set("entity", entity_ref(server, id));
+    }
+    match fire(server, "CauldronLevelChangeEvent", "event.cauldron_level", args) {
+        Some(result) if result.bool("cancelled") == Some(true) => None,
+        Some(result) => Some(result.get("state").as_str().and_then(paper_data::blocks::parse_state).unwrap_or(state)),
+        None => Some(state),
+    }
+}
+
+/// `PlayerFlowerPotManipulateEvent`: a player puts `item` into the pot at `pos`, or takes it
+/// out. Returns whether they may.
+pub fn on_flower_pot(server: &mut Server, id: i32, pos: BlockPos, item: &paper_protocol::types::ItemStack, placing: bool) -> bool {
+    if !listens(server, "PlayerFlowerPotManipulateEvent") {
+        return true;
+    }
+    let Some(player) = server.players.get(&id) else { return false };
+    let args = bmap! { "uuid" => player.uuid().to_string(), "world" => server.worlds[player.world].name.clone(), "x" => pos.x, "y" => pos.y, "z" => pos.z, "item" => super::api::item_value(&paper_protocol::types::Slot(Some(item.clone()))), "placing" => placing };
+    match fire(server, "PlayerFlowerPotManipulateEvent", "event.flower_pot", args) {
+        Some(result) => result.bool("cancelled") != Some(true),
+        None => true,
+    }
+}
+
 fn actor_value(server: &Server, world: usize, id: i32) -> Value {
     if let Some(p) = server.players.get(&id) {
         return bmap! { "player" => p.uuid().to_string() };
