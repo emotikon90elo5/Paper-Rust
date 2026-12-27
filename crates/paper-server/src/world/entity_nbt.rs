@@ -151,6 +151,9 @@ pub fn entity_to_nbt_in(e: &Entity, dimension: &str) -> Option<Compound> {
             c.insert("fuse", short(*fuse));
         }
         EntityKind::Mob(mob) => {
+            if let Some(w) = &mob.warden {
+                w.save(&mut c);
+            }
             let l = &mob.living;
             c.insert("Health", Tag::Float(l.health));
             c.insert("HurtTime", short(l.hurt_time));
@@ -418,7 +421,7 @@ pub fn entity_from_nbt(id: i32, c: &Compound) -> Option<Entity> {
                     brain.death_time = c.i32("DragonDeathTime").unwrap_or(0);
                     Box::new(brain)
                 }),
-                warden: crate::server::warden::brain_of(&info.name),
+                warden: (info.name == crate::server::warden::WARDEN).then(|| Box::new(crate::server::warden::WardenBrain::load(c))),
             }))
         }
         name if super::hanging::is_hanging(name) => EntityKind::Hanging(Box::new(hanging_from_nbt(name, c)?)),

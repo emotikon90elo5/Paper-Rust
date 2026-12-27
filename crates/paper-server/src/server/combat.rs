@@ -508,6 +508,9 @@ impl Server {
                 self.merchant_hurt(world, id, attacker);
             }
         }
+        if !dead {
+            self.warden_hurt(world, id, &damage);
+        }
         // Sculk hears the blow, made by whoever dealt it.
         self.game_event(world, "minecraft:entity_damage", pos, damage.attacker, None);
         if dead {

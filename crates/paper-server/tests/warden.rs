@@ -8,7 +8,8 @@ use paper_protocol::packets::play;
 use paper_server::config::{Difficulty, GameMode};
 use paper_server::server::player::Location;
 use paper_server::server::survival::Damage;
-use paper_server::server::warden::{Activity, WardenBrain, WARDEN};
+use paper_server::server::mobs::SpawnReason;
+use paper_server::server::warden::{Activity, AngerLevel, WardenBrain, WARDEN};
 use paper_server::world::entity::Vec3;
 use paper_server::RunningServer;
 use std::time::{Duration, Instant};
@@ -99,5 +100,114 @@ fn the_warden_comes_up_and_digs_back_down() {
     assert!(!hurt(&server, id, player, 10.0), "nor on the way down");
     wait_reading(&mut alice, "it to be gone", Duration::from_secs(30), || brain(&server, id, |_| ()).is_none());
     assert_eq!(server.handle.run(|s| s.worlds[0].entities.values().filter(|e| e.info.name == WARDEN).count()).unwrap(), 1);
+    server.stop();
+}
+
+fn spawn(server: &RunningServer, name: &'static str, at: Vec3) -> i32 {
+    server.handle.run(move |s| s.spawn_mob(0, name, at, SpawnReason::Command).unwrap()).unwrap()
+}
+
+/// Something happening by Alice's doing, as a vibration.
+fn noise(server: &RunningServer, at: Vec3, by: Option<i32>) {
+    server.handle.run(move |s| s.game_event(0, "minecraft:block_place", at, by, None)).unwrap();
+}
+
+fn anger(server: &RunningServer, id: i32) -> i32 {
+    brain(server, id, |w| w.anger()).expect("the warden")
+}
+
+fn health(server: &RunningServer, id: i32) -> f32 {
+    server.handle.run(move |s| s.players[&id].health).unwrap()
+}
+
+/// Keeps it where it is put.
+fn hold_still(server: &RunningServer, id: i32) {
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&id).unwrap().mob_mut().unwrap().attributes.set_base("movement_speed", 0.0)).unwrap();
+}
+
+#[test]
+fn the_warden_grows_angry_at_what_it_hears_and_then_attacks() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    move_player(&server, player, 0.5, 40.5);
+    let id = spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    hold_still(&server, id);
+    std::thread::sleep(Duration::from_millis(200));
+    move_player(&server, player, 0.5, 10.5);
+    let source = Vec3::new(0.5, -60.0, 10.5);
+
+    // A first noise: the vibration travels there, and it is wary, not yet after her.
+    noise(&server, source, Some(player));
+    // CLIENT_ANGER_LEVEL, index 16, an int: the client beats its heart by it.
+    alice.find(TIMEOUT, |m: &play::SetEntityData| m.entity_id.0 == id && m.metadata.0.windows(3).any(|w| w == [16, 1, 35])).expect("the anger");
+    assert_eq!(anger(&server, id), 35);
+    assert_eq!(brain(&server, id, |w| w.attack_target), Some(None));
+    // Unheard: a second noise within two seconds, and what a sneaking player does.
+    noise(&server, source, Some(player));
+    assert!(anger(&server, id) <= 35);
+    wait_reading(&mut alice, "it to calm a little", TIMEOUT, || anger(&server, id) < 35);
+
+    // Two more, and it is angry: it roars, and only then comes for her.
+    for _ in 0..2 {
+        with_brain(&server, id, |w| w.dig_cooldown = 600);
+        let before = anger(&server, id);
+        wait_reading(&mut alice, "it to hear again", TIMEOUT, || {
+            noise(&server, source, Some(player));
+            anger(&server, id) > before
+        });
+    }
+    assert_eq!(AngerLevel::of(anger(&server, id)), AngerLevel::Angry);
+    wait_reading(&mut alice, "the roar", TIMEOUT, || brain(&server, id, |w| w.activity) == Some(Activity::Roaring));
+    alice.find(TIMEOUT, |m: &play::SetEntityData| posed(m, id, 11)).expect("the roaring pose");
+    assert_eq!(health(&server, player), 20.0);
+    wait_reading(&mut alice, "the hunt", TIMEOUT, || brain(&server, id, |w| w.attack_target) == Some(Some(player)));
+
+    // In reach, it hits her: 30 damage is the end of her.
+    move_player(&server, player, 0.5, 1.8);
+    wait_reading(&mut alice, "the blow", TIMEOUT, || health(&server, player) < 20.0);
+
+    // What anger there is, is saved with it.
+    let loaded = server.handle.run(move |s| paper_server::world::entity_nbt::entity_from_nbt(1, &paper_server::world::entity_nbt::entity_to_nbt(&s.worlds[0].entities[&id]).unwrap())).unwrap().unwrap();
+    let saved = &loaded.mob().unwrap().warden.as_ref().unwrap().suspects;
+    assert_eq!(saved.len(), 1);
+    server.stop();
+}
+
+#[test]
+fn touching_or_hurting_the_warden_angers_it() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    move_player(&server, player, 0.5, 40.5);
+    let id = spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    let cow = spawn(&server, "minecraft:cow", Vec3::new(0.8, -60.0, 0.5));
+    wait_reading(&mut alice, "it to mind the cow", TIMEOUT, || anger(&server, id) > 0);
+    assert!(anger(&server, id) <= 35, "agitated at most by one touch");
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&cow).unwrap().removed = true).unwrap();
+
+    // Hit by hand: at once after whoever did it.
+    move_player(&server, player, 0.5, 4.5);
+    assert!(hurt(&server, id, player, 1.0));
+    assert_eq!(brain(&server, id, |w| w.attack_target), Some(Some(player)));
+    assert_eq!(anger(&server, id), 100);
+
+    // A player it may not be angry at is forgotten.
+    server.handle.run(move |s| s.players.get_mut(&player).unwrap().game_mode = GameMode::Creative).unwrap();
+    wait_reading(&mut alice, "it to give up", TIMEOUT, || brain(&server, id, |w| w.attack_target) == Some(None));
+    wait_reading(&mut alice, "it to forget", TIMEOUT, || anger(&server, id) == 0);
+    server.stop();
+}
+
+#[test]
+fn the_warden_darkens_the_sight_of_players_near() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    move_player(&server, player, 0.5, 15.5);
+    spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    let darkness = paper_data::effects::by_name("minecraft:darkness").unwrap().id;
+    // Every six seconds.
+    wait_reading(&mut alice, "darkness", Duration::from_secs(30), || server.handle.run(move |s| s.players[&player].effects.iter().any(|e| e.id == darkness)).unwrap());
     server.stop();
 }

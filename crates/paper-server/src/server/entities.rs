@@ -1096,7 +1096,7 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
         }
         EntityKind::Mob(mob) => {
             if let Some(w) = &mob.warden {
-                m = super::warden::metadata(m, w, spawning);
+                m = super::warden::metadata(m, info, w, spawning);
             }
             if let Some(i) = info.data_index("DATA_HEALTH_ID") {
                 m = m.float(i, mob.living.health.max(0.0));

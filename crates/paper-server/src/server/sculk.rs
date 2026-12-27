@@ -118,15 +118,17 @@ fn block_in(tag: &str, state: u32) -> bool {
 /// A vibration (`VibrationInfo`): what happened where, how far from the listener, and who
 /// did it (and who shot it, for a projectile).
 #[derive(Clone, Debug, PartialEq)]
-struct Vibration {
+pub(crate) struct Vibration {
     event: String,
     pos: Vec3,
     distance: f32,
     source: Option<Uuid>,
     projectile_owner: Option<Uuid>,
+    /// The ids the two had when it happened, to find them again at once (not saved).
+    ids: (Option<i32>, Option<i32>),
 }
 
-fn uuid_tag(u: Uuid) -> Tag {
+pub(super) fn uuid_tag(u: Uuid) -> Tag {
     let v = u.as_u128();
     Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])
 }
@@ -155,6 +157,7 @@ impl Vibration {
             distance: c.f64("distance").unwrap_or(0.0) as f32,
             source: crate::world::entity_nbt::uuid_from(c.get("source")),
             projectile_owner: crate::world::entity_nbt::uuid_from(c.get("projectile_owner")),
+            ids: (None, None),
         })
     }
 }
@@ -162,7 +165,7 @@ impl Vibration {
 /// A listener's state (`VibrationSystem.Data`): the vibration on its way and the ticks left,
 /// and the one chosen this tick (`VibrationSelector`) with the game time it was heard.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct ListenerData {
+pub(crate) struct ListenerData {
     current: Option<Vibration>,
     delay: i32,
     selected: Option<(Vibration, i64)>,
@@ -190,10 +193,51 @@ impl ListenerData {
     fn busy(&self) -> bool {
         self.current.is_some() || self.selected.is_some()
     }
+
+    /// Whether a vibration is on its way, so that no other is taken.
+    pub(super) fn in_flight(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// `VibrationSelector.addCandidate`: the nearest of the tick, the higher frequency
+    /// between equals. Returns whether it was taken.
+    pub(super) fn offer(&mut self, candidate: Vibration, now: i64) -> bool {
+        let replace = match &self.selected {
+            None => true,
+            Some((old, tick)) if *tick == now => candidate.distance < old.distance || candidate.distance == old.distance && frequency(&candidate.event) > frequency(&old.event),
+            Some(_) => false,
+        };
+        if replace {
+            self.selected = Some((candidate, now));
+        }
+        replace
+    }
+
+    /// Sends off the vibration chosen before this tick: where from and for how long.
+    pub(super) fn set_off(&mut self, now: i64) -> Option<(Vec3, i32)> {
+        if self.current.is_some() || self.selected.as_ref().is_none_or(|s| s.1 >= now) {
+            return None;
+        }
+        let (v, _) = self.selected.take()?;
+        self.delay = v.distance.floor() as i32;
+        let from = (v.pos, self.delay);
+        self.current = Some(v);
+        Some(from)
+    }
+
+    /// The one on its way goes on a tick; it is returned as it arrives.
+    pub(super) fn step(&mut self) -> Option<Vibration> {
+        self.current.as_ref()?;
+        self.delay = (self.delay - 1).max(0);
+        if self.delay > 0 {
+            return None;
+        }
+        self.current.take()
+    }
 }
 
 /// Who did something, as vibrations and shriekers need to know.
-struct Source {
+pub(super) struct Source {
     spectator: bool,
     sneaking: bool,
     /// An item entity holding wool (`dampensVibrations`).
@@ -295,11 +339,13 @@ impl Server {
         let event = if event.contains(':') { event.to_owned() } else { format!("minecraft:{event}") };
         // Plugins may stop it, or change how far it reaches (`GenericGameEvent`).
         let Some(radius) = crate::plugins::events::on_generic_game_event(self, world, &event, at, source, 16) else { return };
+        if !self.worlds[world].wardens.is_empty() {
+            self.wardens_hear(world, &event, at, source, affected);
+        }
         let listeners = self.sculk_listeners(world, at, radius);
         if listeners.is_empty() {
             return;
         }
-        let info = source.and_then(|s| self.source_info(world, s));
         for (pos, name, distance) in listeners {
             if name == CATALYST {
                 if event == "minecraft:entity_die" {
@@ -314,15 +360,7 @@ impl Server {
                 continue;
             }
             let tag = if name == SHRIEKER { "minecraft:shrieker_can_listen" } else { "minecraft:vibrations" };
-            if !event_in(tag, &event) {
-                continue;
-            }
-            if let Some(s) = &info {
-                if s.spectator || s.sneaking && event_in("minecraft:ignore_vibrations_sneaking", &event) || s.dampens {
-                    continue;
-                }
-            }
-            if affected.is_some_and(|a| block_in("minecraft:dampens_vibrations", a)) {
+            if !self.can_vibrate(world, tag, &event, source, affected) {
                 continue;
             }
             let Some(state) = self.worlds[world].block_at(pos.x, pos.y, pos.z) else { continue };
@@ -343,27 +381,46 @@ impl Server {
             if !can || self.vibration_occluded(world, at, pos) {
                 continue;
             }
-            // `VibrationSelector.addCandidate`: the nearest of the tick, the higher frequency
-            // between equals.
+            let candidate = self.vibration(world, &event, at, distance as f32, source);
             let now = self.worlds[world].age;
-            let candidate = Vibration {
-                event: event.clone(),
-                pos: at,
-                distance: distance as f32,
-                source: info.as_ref().map(|s| s.uuid),
-                projectile_owner: info.as_ref().and_then(|s| s.owner).and_then(|o| self.uuid_of(world, o)),
-            };
-            let replace = match &data.selected {
-                None => true,
-                Some((old, tick)) if *tick == now => candidate.distance < old.distance || candidate.distance == old.distance && frequency(&candidate.event) > frequency(&old.event),
-                Some(_) => false,
-            };
-            if replace {
-                let data = ListenerData { selected: Some((candidate, now)), ..data };
+            let mut data = data;
+            if data.offer(candidate, now) {
                 self.set_block_entity_value(world, pos, "listener", Tag::Compound(data.save()));
                 self.worlds[world].sculk_active.insert((pos.x, pos.y, pos.z));
             }
         }
+    }
+
+    /// Whether listeners of a game event tag hear this at all: not a spectator, a sneaking
+    /// step, wool thrown or walked on.
+    pub(super) fn can_vibrate(&self, world: usize, tag: &str, event: &str, source: Option<i32>, affected: Option<u32>) -> bool {
+        if !event_in(tag, event) || affected.is_some_and(|a| block_in("minecraft:dampens_vibrations", a)) {
+            return false;
+        }
+        !source.and_then(|s| self.source_info(world, s)).is_some_and(|s| s.spectator || s.sneaking && event_in("minecraft:ignore_vibrations_sneaking", event) || s.dampens)
+    }
+
+    pub(super) fn vibration(&self, world: usize, event: &str, at: Vec3, distance: f32, source: Option<i32>) -> Vibration {
+        let info = source.and_then(|s| self.source_info(world, s));
+        let owner = info.as_ref().and_then(|s| s.owner);
+        Vibration {
+            event: event.to_owned(),
+            pos: at,
+            distance,
+            source: info.as_ref().map(|s| s.uuid),
+            projectile_owner: owner.and_then(|o| self.uuid_of(world, o)),
+            ids: (source, owner),
+        }
+    }
+
+    /// Who made a vibration, if still there.
+    pub(super) fn vibration_source(&self, world: usize, v: &Vibration) -> Option<i32> {
+        v.ids.0.filter(|i| v.source.is_some() && self.uuid_of(world, *i) == v.source)
+    }
+
+    /// Who shot the projectile (or dropped the item) that made it, if still there.
+    pub(super) fn vibration_owner(&self, world: usize, v: &Vibration) -> Option<i32> {
+        v.ids.1.filter(|i| v.projectile_owner.is_some() && self.uuid_of(world, *i) == v.projectile_owner)
     }
 
     /// `projectile_shoot`, heard where the shooter is.
@@ -399,8 +456,13 @@ impl Server {
     /// `VibrationSystem.Listener.isOccluded`: blocked when each of six rays (from just off the
     /// centre of the source's block towards the centre of the listener) meets wool.
     fn vibration_occluded(&self, world: usize, from: Vec3, to: BlockPos) -> bool {
+        self.vibration_blocked(world, from, Vec3::new(to.x as f64 + 0.5, to.y as f64 + 0.5, to.z as f64 + 0.5))
+    }
+
+    /// The same towards any point (the block it is in is taken by its centre).
+    pub(super) fn vibration_blocked(&self, world: usize, from: Vec3, to: Vec3) -> bool {
         let start = Vec3::new(from.x.floor() + 0.5, from.y.floor() + 0.5, from.z.floor() + 0.5);
-        let end = Vec3::new(to.x as f64 + 0.5, to.y as f64 + 0.5, to.z as f64 + 0.5);
+        let end = Vec3::new(to.x.floor() + 0.5, to.y.floor() + 0.5, to.z.floor() + 0.5);
         let w = &self.worlds[world];
         for (dx, dy, dz) in [(0.0, -1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)] {
             let s = Vec3::new(start.x + dx * 1.0e-5, start.y + dy * 1.0e-5, start.z + dz * 1.0e-5);
@@ -467,11 +529,28 @@ impl Server {
     }
 
     fn vibration_particle(&self, world: usize, from: Vec3, to: BlockPos, ticks: i32) {
+        let mut destination = Vec::new();
+        destination.put_varint(0);
+        destination.put_position(to);
+        self.send_vibration(world, from, &destination, ticks);
+    }
+
+    /// A vibration on its way to an entity's eyes.
+    pub(super) fn vibration_particle_to(&self, world: usize, from: Vec3, entity: i32, ticks: i32) {
+        let Some(e) = self.worlds[world].entities.get(&entity) else { return };
+        let mut destination = Vec::new();
+        destination.put_varint(1);
+        destination.put_varint(entity);
+        destination.put_f32(e.info.eye_height);
+        self.send_vibration(world, from, &destination, ticks);
+    }
+
+    /// The particle, with its destination as a `PositionSource`.
+    fn send_vibration(&self, world: usize, from: Vec3, destination: &[u8], ticks: i32) {
         let Some(id) = paper_data::registries::id("minecraft:particle_type", "minecraft:vibration") else { return };
         let mut particle = Vec::new();
         VarInt(id as i32).encode(&mut particle);
-        particle.put_varint(0);
-        particle.put_position(to);
+        particle.extend_from_slice(destination);
         particle.put_varint(ticks);
         let packet = play::LevelParticles { particle, override_limiter: false, always_show: false, x: from.x, y: from.y, z: from.z, offset: (0.0, 0.0, 0.0), max_speed: (0.0, 0.0, 0.0), count: 1, randomization: 0 };
         for p in self.players.values().filter(|p| p.world == world) {
