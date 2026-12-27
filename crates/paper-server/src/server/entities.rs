@@ -710,9 +710,14 @@ impl Server {
             if !crate::plugins::events::on_item_merge(self, world, absorb, keep) {
                 continue;
             }
-            let absorbed = match &self.worlds[world].entities[&absorb].kind {
-                EntityKind::Item { stack: Slot(Some(s)), .. } => s.count,
-                _ => 0,
+            // Listeners may have changed either item, or taken it away.
+            let now = |id: i32| match self.worlds[world].entities.get(&id).filter(|e| !e.removed).map(|e| &e.kind) {
+                Some(EntityKind::Item { stack: Slot(Some(s)), .. }) => Some(s),
+                _ => None,
+            };
+            let absorbed = match (now(keep), now(absorb)) {
+                (Some(k), Some(a)) if same_item(k, a) && k.count + a.count <= max_stack(k) => a.count,
+                _ => continue,
             };
             if let Some(EntityKind::Item { stack: Slot(Some(s)), pickup_delay, .. }) = self.worlds[world].entities.get_mut(&keep).map(|e| &mut e.kind) {
                 s.count += absorbed;
@@ -751,13 +756,20 @@ impl Server {
                 if !crate::plugins::events::on_pickup_item(self, player, world, item, &stack) {
                     continue;
                 }
+                // Listeners may have changed the item or taken it away, or sent the player away.
+                if self.players.get(&player).is_none_or(|p| p.world != world || p.dead) {
+                    break;
+                }
+                let Some(e) = self.worlds[world].entities.get(&item).filter(|e| !e.removed) else { continue };
+                let EntityKind::Item { stack: Slot(Some(stack)), pickup_delay, owner, .. } = &e.kind else { continue };
+                if *pickup_delay > 0 || owner.is_some_and(|o| o != uuid) {
+                    continue;
+                }
+                let stack = stack.clone();
                 let left = self.add_to_inventory(player, &stack);
                 let taken = stack.count - left;
                 if taken <= 0 {
                     continue;
-                }
-                if let Some(name) = items::get(stack.item as u32).map(|i| i.name) {
-                    self.award_stat(player, "minecraft:picked_up", name, taken);
                 }
                 let packet = play::TakeItemEntity { collected_id: VarInt(item), collector_id: VarInt(player), count: VarInt(taken) };
                 let mut viewers: crate::world::FastSet<i32> = self.worlds[world].entities.get(&item).map(|e| e.viewers.clone()).unwrap_or_default();
@@ -777,6 +789,10 @@ impl Server {
                     } else {
                         e.removed = true;
                     }
+                }
+                // Last: plugins see the statistics change.
+                if let Some(name) = items::get(stack.item as u32).map(|i| i.name) {
+                    self.award_stat(player, "minecraft:picked_up", name, taken);
                 }
             }
         }

@@ -73,7 +73,7 @@ fn at(pos: BlockPos, face: Face) -> BlockPos {
 }
 
 /// A container block as hoppers and droppers see it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Inventory {
     /// The blocks holding the slots (two for a double chest).
     positions: Vec<BlockPos>,
@@ -89,6 +89,11 @@ struct Inventory {
 
 fn is_fuel(server: &Server, stack: &ItemStack) -> bool {
     server.recipes.as_ref().is_some_and(|r| r.burn_time(&Slot(Some(stack.clone())), false) > 0)
+}
+
+/// Whether a slot still holds the item (of whatever count) that is about to leave it.
+fn holds(items: &[Slot], slot: usize, stack: &ItemStack) -> bool {
+    items.get(slot).and_then(|s| s.0.as_ref()).is_some_and(|s| same_item(s, stack))
 }
 
 fn item_name(stack: &ItemStack) -> &'static str {
@@ -146,6 +151,14 @@ impl Server {
             self.unpack_entity_loot(world, id);
         }
         Some(inv)
+    }
+
+    /// Whether the container found at `pos` is still the same one after plugins ran.
+    fn still_there(&self, world: usize, pos: BlockPos, inv: &Inventory) -> bool {
+        match inv.entity {
+            Some(id) => self.worlds[world].entities.get(&id).is_some_and(|e| e.is_alive() && e.chest().is_some()),
+            None => self.inventory_at(world, pos).as_ref() == Some(inv),
+        }
     }
 
     fn inventory_items(&self, world: usize, inv: &Inventory) -> Vec<Slot> {
@@ -212,54 +225,58 @@ impl Server {
     /// Puts as much of `stack` as fits into `inv` through `face` (`HopperBlockEntity.addItem`);
     /// returns what is left.
     fn insert_into(&mut self, world: usize, inv: &Inventory, stack: ItemStack, face: Option<Face>) -> ItemStack {
+        let mut items = self.inventory_items(world, inv);
         let before = stack.count;
-        let (items, left) = self.fitted(world, inv, stack, face);
+        let left = self.fit(world, inv, &mut items, stack, face);
         if left.count < before {
             self.set_inventory_items(world, inv, &items);
         }
         left
     }
 
-    /// Whether any of `stack` would go into `inv` through `face`. Hoppers ask plugins about a
+    /// Whether any of `stack` would go into `inv`, which holds `items`, through `face`. Hoppers ask plugins about a
     /// move only then: Paper asks before trying, but a hopper stuck on a full container would
     /// then ask the plugin host every tick.
-    fn would_take(&self, world: usize, inv: &Inventory, stack: &ItemStack, face: Option<Face>) -> bool {
-        self.fitted(world, inv, stack.clone(), face).1.count < stack.count
+    fn would_take(&self, world: usize, inv: &Inventory, items: &[Slot], stack: &ItemStack, face: Option<Face>) -> bool {
+        let disabled = self.disabled_slots(world, inv);
+        Self::slots_for_face(inv, items.len(), face).into_iter().any(|slot| self.room_in(inv, items, disabled.as_ref(), slot, stack) > 0)
     }
 
-    /// The slots of `inv` after `stack` was put in through `face`, and what did not fit
-    /// (`HopperBlockEntity.addItem`), without changing anything.
-    fn fitted(&self, world: usize, inv: &Inventory, mut stack: ItemStack, face: Option<Face>) -> (Vec<Slot>, ItemStack) {
-        let mut items = self.inventory_items(world, inv);
-        let disabled = if inv.crafter { Some(self.crafter_disabled(world, inv.positions[0])) } else { None };
+    /// Puts as much of `stack` as fits through `face` into `items`, the slots of `inv` (which
+    /// the caller stores), and returns what did not fit (`HopperBlockEntity.addItem`).
+    fn fit(&self, world: usize, inv: &Inventory, items: &mut [Slot], mut stack: ItemStack, face: Option<Face>) -> ItemStack {
+        let disabled = self.disabled_slots(world, inv);
         for slot in Self::slots_for_face(inv, items.len(), face) {
             if stack.count <= 0 {
                 break;
             }
-            if !self.can_place(inv, slot, &stack) {
-                continue;
-            }
-            if disabled.as_ref().is_some_and(|d| !super::crafter::accepts(&items, d, slot, &stack)) {
-                continue;
-            }
-            match items[slot].0.as_mut() {
-                None => {
-                    let moved = stack.count.min(max_stack(&stack));
-                    items[slot] = Slot(Some(stack.with_count(moved)));
-                    stack.count -= moved;
-                }
-                Some(existing) if same_item(existing, &stack) => {
-                    let room = max_stack(existing) - existing.count;
-                    if room > 0 {
-                        let moved = room.min(stack.count);
-                        existing.count += moved;
-                        stack.count -= moved;
-                    }
-                }
-                Some(_) => {}
+            let moved = self.room_in(inv, items, disabled.as_ref(), slot, &stack).min(stack.count);
+            if moved > 0 {
+                let there = items[slot].0.as_ref().map_or(0, |s| s.count);
+                items[slot] = Slot(Some(stack.with_count(there + moved)));
+                stack.count -= moved;
             }
         }
-        (items, stack)
+        stack
+    }
+
+    /// How many more of `stack` a slot of `inv` takes. (`items` may be shorter than the slots
+    /// a face reaches: a plugin may have taken the block away.)
+    fn room_in(&self, inv: &Inventory, items: &[Slot], disabled: Option<&[bool; 9]>, slot: usize, stack: &ItemStack) -> i32 {
+        let room = match items.get(slot) {
+            Some(Slot(None)) => max_stack(stack),
+            Some(Slot(Some(existing))) if same_item(existing, stack) => max_stack(existing) - existing.count,
+            _ => 0,
+        };
+        if room <= 0 || !self.can_place(inv, slot, stack) || disabled.is_some_and(|d| !super::crafter::accepts(items, d, slot, stack)) {
+            return 0;
+        }
+        room
+    }
+
+    /// The switched-off slots of a crafter.
+    fn disabled_slots(&self, world: usize, inv: &Inventory) -> Option<[bool; 9]> {
+        inv.crafter.then(|| self.crafter_disabled(world, inv.positions[0]))
     }
 
     /// `CrafterBlock.dispenseItem`'s container part: puts a crafted stack into the container at
@@ -321,15 +338,15 @@ impl Server {
         }
         let me = Inventory { positions: vec![pos], furnace: false, brewing: false, crafter: false, entity: None };
         self.unpack_loot(world, pos);
-        let items = self.container_items(world, pos);
+        // (Decoded once a turn: most hoppers of a full storage system wait like this.)
+        let mut items = self.container_items(world, pos);
         let mut moved = false;
         if items.iter().any(|s| !s.is_empty()) {
-            moved = self.hopper_eject(world, pos, state, &me);
+            moved = self.hopper_eject(world, pos, state, &me, &mut items);
         }
-        let items = self.container_items(world, pos);
         let full = items.iter().all(|s| s.0.as_ref().is_some_and(|i| i.count >= max_stack(i)));
         if !full {
-            moved |= self.hopper_suck(world, pos, &me);
+            moved |= self.hopper_suck(world, pos, &me, items);
         }
         if moved {
             self.set_hopper_cooldown(world, pos, 8);
@@ -344,18 +361,22 @@ impl Server {
     }
 
     /// One item into the container the hopper points at. Plugins may stop it, which makes the
-    /// hopper wait, or send another item (`InventoryMoveItemEvent`).
-    fn hopper_eject(&mut self, world: usize, pos: BlockPos, state: u32, me: &Inventory) -> bool {
+    /// hopper wait, or send another item (`InventoryMoveItemEvent`). `items`: what the hopper
+    /// holds, kept up to date.
+    fn hopper_eject(&mut self, world: usize, pos: BlockPos, state: u32, me: &Inventory, items: &mut Vec<Slot>) -> bool {
         let Some(facing) = blocks::property(state, "facing").and_then(Face::parse) else { return false };
         let target = at(pos, facing);
         let Some(dest) = self.loaded_inventory_at(world, target) else { return false };
-        let items = self.container_items(world, pos);
+        let mut there = self.inventory_items(world, &dest);
         let mut ask = crate::plugins::events::listens(self, "InventoryMoveItemEvent");
         for i in 0..items.len() {
             let Some(stack) = items[i].0.clone() else { continue };
             let mut moving = stack.with_count(1);
-            if ask && self.would_take(world, &dest, &moving, Some(facing.opposite())) {
-                match crate::plugins::events::on_inventory_move(self, world, (&me.positions, me.entity), &moving, (&dest.positions, dest.entity), true) {
+            if ask && self.would_take(world, &dest, &there, &moving, Some(facing.opposite())) {
+                let answer = crate::plugins::events::on_inventory_move(self, world, (&me.positions, me.entity), &moving, (&dest.positions, dest.entity), true);
+                // Listeners may have changed either container, or taken its block away.
+                *items = self.container_items(world, pos);
+                match answer {
                     crate::plugins::events::Move::Cancelled => {
                         self.set_hopper_cooldown(world, pos, 8);
                         return false;
@@ -365,14 +386,19 @@ impl Server {
                         ask = looked;
                     }
                 }
+                if !holds(items, i, &stack) || !self.still_there(world, target, &dest) {
+                    return false;
+                }
+                there = self.inventory_items(world, &dest);
             }
-            let left = self.insert_into(world, &dest, moving.clone(), Some(facing.opposite()));
+            let left = self.fit(world, &dest, &mut there, moving.clone(), Some(facing.opposite()));
             if left.count < moving.count {
+                self.set_inventory_items(world, &dest, &there);
                 // The slot gives up its one item, whatever went instead.
-                let mut items = self.container_items(world, pos);
+                *items = self.container_items(world, pos);
                 if let Some(now) = items.get(i).and_then(|s| s.0.clone()) {
                     items[i] = if now.count > 1 { Slot(Some(now.with_count(now.count - 1))) } else { Slot::EMPTY };
-                    self.set_inventory_items(world, me, &items);
+                    self.set_inventory_items(world, me, items);
                 }
                 return true;
             }
@@ -380,11 +406,12 @@ impl Server {
         false
     }
 
-    /// One item from the container above, or item entities lying on top.
-    fn hopper_suck(&mut self, world: usize, pos: BlockPos, me: &Inventory) -> bool {
+    /// One item from the container above, or item entities lying on top, into the hopper that
+    /// holds `mine`.
+    fn hopper_suck(&mut self, world: usize, pos: BlockPos, me: &Inventory, mut mine: Vec<Slot>) -> bool {
         let above = at(pos, Face::Up);
         if let Some(source) = self.loaded_inventory_at(world, above) {
-            let items = self.inventory_items(world, &source);
+            let mut items = self.inventory_items(world, &source);
             let mut ask = crate::plugins::events::listens(self, "InventoryMoveItemEvent");
             for slot in Self::slots_for_face(&source, items.len(), Some(Face::Down)) {
                 let Some(stack) = items[slot].0.clone() else { continue };
@@ -394,17 +421,25 @@ impl Server {
                 // Plugins may stop it (the hopper then waits as if it had moved something) or
                 // take another item (`InventoryMoveItemEvent`).
                 let mut moving = stack.with_count(1);
-                if ask && self.would_take(world, me, &moving, None) {
-                    match crate::plugins::events::on_inventory_move(self, world, (&source.positions, source.entity), &moving, (&me.positions, me.entity), false) {
+                if ask && self.would_take(world, me, &mine, &moving, None) {
+                    let answer = crate::plugins::events::on_inventory_move(self, world, (&source.positions, source.entity), &moving, (&me.positions, me.entity), false);
+                    match answer {
                         crate::plugins::events::Move::Cancelled => return true,
                         crate::plugins::events::Move::Item(item, looked) => {
                             moving = item;
                             ask = looked;
                         }
                     }
+                    // Listeners may have changed either container, or taken its block away.
+                    items = self.inventory_items(world, &source);
+                    if !holds(&items, slot, &stack) || !self.still_there(world, above, &source) || !self.still_there(world, pos, me) {
+                        return false;
+                    }
+                    mine = self.inventory_items(world, me);
                 }
-                let left = self.insert_into(world, me, moving.clone(), None);
+                let left = self.fit(world, me, &mut mine, moving.clone(), None);
                 if left.count < moving.count {
+                    self.set_inventory_items(world, me, &mine);
                     let mut items = self.inventory_items(world, &source);
                     if let Some(now) = items.get(slot).and_then(|s| s.0.clone()) {
                         items[slot] = if now.count > 1 { Slot(Some(now.with_count(now.count - 1))) } else { Slot::EMPTY };
@@ -427,11 +462,14 @@ impl Server {
             if e.removed || !e.bounding_box().intersects(&area) {
                 continue;
             }
-            let stack = stack.clone();
             // Plugins may keep it out (`InventoryPickupItemEvent`), asked only if it fits.
-            if !self.would_take(world, me, &stack, None) || !crate::plugins::events::on_inventory_pickup(self, world, pos, id) {
+            if !self.would_take(world, me, &mine, stack, None) || !crate::plugins::events::on_inventory_pickup(self, world, pos, id) {
                 continue;
             }
+            // They may have changed the item or taken it away, too.
+            let Some(e) = self.worlds[world].entities.get(&id).filter(|e| !e.removed) else { continue };
+            let EntityKind::Item { stack: Slot(Some(stack)), .. } = &e.kind else { continue };
+            let stack = stack.clone();
             let left = self.insert_into(world, me, stack.clone(), None);
             if left.count == stack.count {
                 continue;
@@ -513,6 +551,10 @@ impl Server {
                         crate::plugins::events::Move::Cancelled => return,
                         crate::plugins::events::Move::Item(item, _) => item,
                     };
+                    // Listeners may have changed either container, or taken its block away.
+                    if self.container_items(world, pos).get(slot) != Some(&items[slot]) || !self.still_there(world, front, &dest) {
+                        return;
+                    }
                     let left = self.insert_into(world, &dest, moving.clone(), Some(facing.opposite()));
                     if left.count == 0 && moving == one {
                         Some(stack.with_count(stack.count - 1))
