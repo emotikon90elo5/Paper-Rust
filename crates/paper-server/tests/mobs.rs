@@ -420,3 +420,72 @@ fn wild_wolves_hunt_their_prey_and_tamed_ones_only_skeletons() {
     gone(&server, sheep);
     server.stop();
 }
+
+#[test]
+fn a_tamed_cat_rests_on_its_sleeping_owners_bed_and_brings_gifts() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let id = alice.entity_id;
+    let head = BlockPos::new(3, -60, 2);
+    let cat = spawn(&server, "minecraft:cat", Vec3::new(8.5, -60.0, 6.5));
+    let has_loot = server
+        .handle
+        .run(move |s| {
+            for (part, at) in [("head", head), ("foot", BlockPos::new(3, -60, 3))] {
+                let state = blocks::parse_state(&format!("minecraft:red_bed[part={part},facing=north]")).unwrap();
+                s.set_block_and_update(0, at, state);
+            }
+            let uuid = s.players[&id].uuid();
+            let m = s.worlds[0].entities.get_mut(&cat).unwrap().mob_mut().unwrap();
+            (m.tamed, m.owner) = (true, Some(uuid));
+            s.loot.available()
+        })
+        .unwrap();
+    let lie_down = move |server: &paper_server::RunningServer| {
+        server
+            .handle
+            .run(move |s| {
+                s.worlds[0].day_time = 18000;
+                s.teleport(id, Location { x: 3.5, y: -59.3125, z: 2.5, yaw: 0.0, pitch: 0.0 });
+                let p = s.players.get_mut(&id).unwrap();
+                (p.sleeping, p.sleep_ticks, p.metadata_dirty) = (Some(head), 0, true);
+                let e = s.worlds[0].entities.get_mut(&cat).unwrap();
+                e.pos = Vec3::new(6.5, -60.0, 5.5);
+                e.force_sync = true;
+            })
+            .unwrap();
+    };
+    let gifts = |server: &paper_server::RunningServer| {
+        server.handle.run(|s| s.worlds[0].entities.values().filter(|e| !e.removed && e.info.name == "minecraft:item").count()).unwrap()
+    };
+    alice.clear_backlog();
+    lie_down(&server);
+    // Clients see it curled up (IS_LYING 21, a boolean).
+    alice.find(TIMEOUT, |m: &play::SetEntityData| m.entity_id.0 == cat && m.metadata.0.windows(3).any(|w| w == [21, 8, 1])).expect("a lying cat");
+    assert!(mob(&server, cat, |m| m.brain.rest.is_some_and(|r| r.lying)));
+    let at = position(&server, cat).unwrap();
+    assert!((at.x - 3.5).abs() < 1.5 && (at.z - 3.5).abs() < 1.5, "on the bed: {at:?}");
+    // Getting up in the middle of the night brings nothing.
+    server.handle.run(move |s| s.players.get_mut(&id).unwrap().sleeping = None).unwrap();
+    wait_reading(&mut alice, "the cat to get up", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_none()));
+    assert_eq!(gifts(&server), 0);
+    // A night slept through brings a gift seven times in ten.
+    if has_loot {
+        for night in 0.. {
+            assert!(night < 12, "no gift in twelve nights");
+            lie_down(&server);
+            wait_reading(&mut alice, "the cat to lie down", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_some_and(|r| r.lying)));
+            wait_reading(&mut alice, "morning", TIMEOUT, || server.handle.run(move |s| s.players[&id].sleeping.is_none()).unwrap());
+            wait_reading(&mut alice, "the cat to get up", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_none()));
+            if gifts(&server) > 0 {
+                break;
+            }
+        }
+    }
+    // Told to sit, it stays where it is.
+    server.handle.run(move |s| s.set_sitting(0, cat, true)).unwrap();
+    lie_down(&server);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(mob(&server, cat, |m| m.brain.rest.is_none()));
+    server.stop();
+}

@@ -367,6 +367,20 @@ pub struct MobBrain {
     pub target_changed: i64,
     /// A path its AI asked for this tick, found when it moves (see `mobs::travel`).
     pub path_request: Option<PathRequest>,
+    /// Cats: resting on the bed their owner sleeps in.
+    pub rest: Option<CatRest>,
+}
+
+/// A tamed cat's rest on its sleeping owner's bed (`CatRelaxOnOwnerGoal`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CatRest {
+    /// Ticks spent next to the owner.
+    pub on_bed_ticks: i32,
+    /// How long the owner had slept when last seen (`getSleepTimer`).
+    pub owner_slept: i32,
+    /// Curled up (`IS_LYING`), or on the way with its head up (`RELAX_STATE_ONE`).
+    pub lying: bool,
+    pub relaxing: bool,
 }
 
 /// A path to find: from where to where, for a mob how many blocks tall, searching at most

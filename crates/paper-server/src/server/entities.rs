@@ -1159,6 +1159,15 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                 }
 
             }
+            // A cat on its owner's bed.
+            if info.name == "minecraft:cat" {
+                let (lying, relaxing) = mob.brain.rest.map_or((false, false), |r| (r.lying, r.relaxing));
+                for (field, on) in [("IS_LYING", lying), ("RELAX_STATE_ONE", relaxing)] {
+                    if let Some(i) = info.data_index(field).filter(|_| on || !spawning) {
+                        m = m.boolean(i, on);
+                    }
+                }
+            }
             // Horses: tame flag and coat.
             if super::riding::is_horse(&info.name) {
                 if let Some(i) = info.data_index("DATA_ID_FLAGS") {

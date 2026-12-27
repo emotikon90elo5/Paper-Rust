@@ -5,15 +5,17 @@
 //!
 //! Wild wolves hunt sheep, rabbits, foxes and baby turtles on land, and all wolves skeletons.
 //!
-//! What is not here: cats lying on beds and bringing gifts, parrots on shoulders and
-//! dancing.
+//! Tamed cats lie on the bed their owner sleeps in and may bring a gift in the morning.
+//!
+//! What is not here: parrots on shoulders and dancing.
 
 use super::survival::{self, category, Fluid};
 use super::Server;
 use crate::config::GameMode;
-use crate::world::entity::{Aabb, Entity, Vec3};
+use crate::world::entity::{Aabb, CatRest, Entity, Vec3};
 use crate::world::World;
-use paper_data::items;
+use paper_data::{blocks, items};
+use paper_protocol::codec::BlockPos;
 use paper_protocol::types::ItemStack;
 use rand::Rng;
 
@@ -81,6 +83,17 @@ pub(super) fn wolf_prey(w: &World, id: i32, tamed: bool, range: f64) -> Option<i
         })
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
         .map(|(.., other)| other)
+}
+
+/// The chance that a cat that rested with its owner brings a gift, if they get up now: the
+/// `gameplay/cat_waking_up_gift_chance` track of the overworld's day timeline.
+fn gift_chance(day_time: i64) -> f64 {
+    let time = day_time.rem_euclid(24000);
+    if !(362..23667).contains(&time) {
+        0.7
+    } else {
+        0.0
+    }
 }
 
 impl Server {
@@ -192,6 +205,11 @@ impl Server {
         let tick = self.tick;
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let name = e.info.name.clone();
+        // A cat busy with its sleeping owner follows nobody.
+        if name == "minecraft:cat" && self.cat_rest(world, id) {
+            return;
+        }
+        let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let (pos, width) = (e.pos, e.info.width as f64);
         let Some(mob) = e.mob() else { return };
         if !mob.tamed || mob.living.is_dead() {
@@ -243,6 +261,120 @@ impl Server {
                     m.brain.path.clear();
                 }
             }
+        }
+    }
+
+    /// `CatRelaxOnOwnerGoal`: a tamed cat that is not sitting goes to the foot of the bed
+    /// its owner, within ten blocks, sleeps in, unless another cat is there, and lies down
+    /// once close. Returns whether it is busy with that.
+    fn cat_rest(&mut self, world: usize, id: i32) -> bool {
+        let w = &self.worlds[world];
+        let Some(e) = w.entities.get(&id) else { return false };
+        let Some(mob) = e.mob() else { return false };
+        let (pos, rest) = (e.pos, mob.brain.rest);
+        let found = mob
+            .owner
+            .filter(|_| mob.tamed && !mob.sitting && !mob.living.is_dead())
+            .and_then(|u| self.by_uuid.get(&u))
+            .and_then(|owner| self.players.get(owner))
+            .filter(|p| p.world == world && !p.dead)
+            .filter(|p| rest.is_some() || Vec3::new(p.loc.x, p.loc.y, p.loc.z).distance_squared(pos) <= 100.0)
+            .and_then(|p| {
+                let head = p.sleeping?;
+                let state = w.block_at(head.x, head.y, head.z).filter(|s| blocks::block_of_state(*s).name.ends_with("_bed"))?;
+                let (dx, dz) = super::beds::facing_offset(blocks::property(state, "facing")?);
+                Some((p, head.offset(-dx, 0, -dz)))
+            })
+            .filter(|(_, foot)| !self.bed_taken(world, id, *foot));
+        let Some((p, foot)) = found else {
+            if let Some(rest) = rest {
+                self.end_cat_rest(world, id, rest);
+            }
+            return false;
+        };
+        let owner = Vec3::new(p.loc.x, p.loc.y, p.loc.z);
+        let eyes = Vec3::new(owner.x, owner.y + p.eye_height(), owner.z);
+        let was = rest.unwrap_or_default();
+        let mut now = CatRest { owner_slept: was.owner_slept.max(p.sleep_ticks), ..was };
+        let near = owner.distance_squared(pos) < 2.5;
+        if near {
+            now.on_bed_ticks += 1;
+            now.lying = now.on_bed_ticks > 16;
+            now.relaxing = !now.lying;
+        } else {
+            now.lying = false;
+        }
+        let Some(e) = self.worlds[world].entities.get_mut(&id) else { return false };
+        e.metadata_dirty |= (now.lying, now.relaxing) != (was.lying, was.relaxing);
+        let Some(m) = e.mob_mut() else { return false };
+        m.brain.rest = Some(now);
+        // No strolling off meanwhile.
+        m.brain.idle_ticks = m.brain.idle_ticks.max(20);
+        if now.lying {
+            m.brain.walk_target = None;
+            m.brain.path.clear();
+        } else {
+            // The top of the foot of the bed.
+            m.brain.walk_target = Some(Vec3::new(foot.x as f64 + 0.5, foot.y as f64 + 0.5625, foot.z as f64 + 0.5));
+            if near {
+                m.brain.look_at = Some(eyes);
+            }
+        }
+        true
+    }
+
+    /// Whether another cat is lying or settling down on the bed at `foot` (`spaceIsOccupied`).
+    fn bed_taken(&self, world: usize, id: i32, foot: BlockPos) -> bool {
+        let w = &self.worlds[world];
+        let (x, y, z) = (foot.x as f64, foot.y as f64, foot.z as f64);
+        let area = Aabb::new(Vec3::new(x - 2.0, y - 2.0, z - 2.0), Vec3::new(x + 3.0, y + 3.0, z + 3.0));
+        w.entities_in(&area).into_iter().filter(|o| *o != id).filter_map(|o| w.entities.get(&o)).any(|o| {
+            o.bounding_box().intersects(&area) && o.mob().and_then(|m| m.brain.rest).is_some_and(|r| r.lying || r.relaxing)
+        })
+    }
+
+    /// The cat gets up; if its owner had slept the night through, it may bring a gift.
+    fn end_cat_rest(&mut self, world: usize, id: i32, rest: CatRest) {
+        let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
+        e.metadata_dirty = true;
+        let Some(m) = e.mob_mut() else { return };
+        m.brain.rest = None;
+        m.brain.walk_target = None;
+        m.brain.path.clear();
+        // The owner wakes at 100 ticks slept, before the cat has seen more than 99.
+        if rest.owner_slept >= 99 && rand::thread_rng().gen_bool(gift_chance(self.worlds[world].day_time)) {
+            self.morning_gift(world, id);
+        }
+    }
+
+    /// `giveMorningGift`: the cat hops up to five blocks away and drops what the
+    /// `gameplay/cat_morning_gift` table gives.
+    fn morning_gift(&mut self, world: usize, id: i32) {
+        let w = &self.worlds[world];
+        let Some(e) = w.entities.get(&id) else { return };
+        let (pos, width) = (e.pos, e.info.width as f64);
+        // `randomTeleport`: down from a random spot to the ground, if there is room there.
+        let mut rng = rand::thread_rng();
+        let x = pos.x.floor() as i32 + rng.gen_range(-5..=5);
+        let y = pos.y.floor() as i32 + rng.gen_range(-2..=2);
+        let z = pos.z.floor() as i32 + rng.gen_range(-5..=5);
+        let to = (y - 8..=y)
+            .rev()
+            .find(|&y| super::mobs::walkable(w, x, y, z, 1))
+            .filter(|&y| w.block_at(x, y, z).is_some_and(|s| survival::fluid_of(s).is_none()))
+            .map(|y| Vec3::new(x as f64 + 0.5, y as f64, z as f64 + 0.5))
+            .filter(|to| !crate::world::entity::collides(w, &Aabb::of_entity(*to, width, 0.7)));
+        let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
+        if let Some(to) = to {
+            e.pos = to;
+            e.vel = Vec3::ZERO;
+            e.force_sync = true;
+        }
+        let (at, yaw) = (e.pos, (e.yaw as f64).to_radians());
+        self.worlds[world].reindex_entity(id);
+        let drop_at = Vec3::new(at.x - yaw.sin(), at.y, at.z + yaw.cos());
+        for stack in self.loot.roll("minecraft:gameplay/cat_morning_gift", &Default::default()) {
+            self.spawn_item(world, drop_at, stack, Vec3::ZERO, 10);
         }
     }
 
