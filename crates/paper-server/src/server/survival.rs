@@ -1162,17 +1162,33 @@ impl Server {
         // inventory, as in Paper.)
         {
             let p = self.players.get_mut(&id).unwrap();
+            // Items to keep stay in their slots if they are in the inventory; others (a
+            // plugin's own) are added to it below. (Slot 0 only shows what the grid makes.)
+            let mut kept = death.kept;
             if !death.keep_inventory {
-                p.inventory.iter_mut().for_each(|s| *s = Slot::EMPTY);
+                for (i, slot) in p.inventory.iter_mut().enumerate() {
+                    match kept.iter().position(|k| i > 0 && k == slot) {
+                        Some(found) => drop(kept.swap_remove(found)),
+                        None => *slot = Slot::EMPTY,
+                    }
+                }
             }
             let items = death.drops;
             let xp = death.xp;
             if !death.keep_level {
-                p.xp_level = 0;
+                p.xp_level = death.new_level;
                 p.xp_progress = 0.0;
-                p.xp_total = 0;
+                p.xp_total = death.new_total_exp;
             }
             p.equipment_dirty = true;
+            if !death.keep_inventory {
+                for stack in kept.iter().filter_map(|s| s.0.as_ref()) {
+                    self.add_to_inventory(id, stack);
+                }
+            }
+            if !death.keep_level && death.new_exp > 0 {
+                self.give_experience(id, death.new_exp);
+            }
             let mut rng = rand::thread_rng();
             for stack in items {
                 // Vanilla drops from the eyes with a random horizontal throw.

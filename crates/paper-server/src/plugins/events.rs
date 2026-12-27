@@ -918,6 +918,13 @@ pub struct PlayerDeath {
     pub drops: Vec<paper_protocol::types::Slot>,
     /// Experience dropped.
     pub xp: i32,
+    /// Items that stay with the player when the inventory is cleared (`getItemsToKeep`).
+    pub kept: Vec<paper_protocol::types::Slot>,
+    /// The level, the total experience and the points on top that the player comes back with
+    /// when the level is not kept.
+    pub new_level: i32,
+    pub new_total_exp: i32,
+    pub new_exp: i32,
 }
 
 /// PlayerDeathEvent. Returns `None` when a plugin cancelled the death (which Paper allows;
@@ -933,6 +940,10 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
         // own items drop).
         drops: if keep { Vec::new() } else { p.inventory.iter().skip(1).filter(|s| !s.is_empty()).cloned().collect() },
         xp: if keep { 0 } else { (p.xp_level * 7).min(100) },
+        kept: Vec::new(),
+        new_level: 0,
+        new_total_exp: 0,
+        new_exp: 0,
     };
     if !listens(server, "PlayerDeathEvent") {
         return Some(death);
@@ -948,6 +959,10 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
         "xp" => death.xp,
         "keep_inventory" => death.keep_inventory,
         "keep_level" => death.keep_level,
+        "kept" => Value::List(Vec::new()),
+        "new_level" => 0,
+        "new_total_exp" => 0,
+        "new_exp" => 0,
     };
     match fire(server, "PlayerDeathEvent", "event.player_death", args) {
         Some(result) if result.bool("cancelled") == Some(true) => {
@@ -972,6 +987,12 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
             if let Some(drops) = result.list("drops") {
                 death.drops = drops.iter().filter_map(|d| super::api::slot_from(d).ok()).filter(|s| !s.is_empty()).collect();
             }
+            if let Some(kept) = result.list("kept") {
+                death.kept = kept.iter().filter_map(|d| super::api::slot_from(d).ok()).filter(|s| !s.is_empty()).collect();
+            }
+            death.new_level = result.i32("new_level").unwrap_or(0).max(0);
+            death.new_total_exp = result.i32("new_total_exp").unwrap_or(0).max(0);
+            death.new_exp = result.i32("new_exp").unwrap_or(0).max(0);
             Some(death)
         }
         None => Some(death),
