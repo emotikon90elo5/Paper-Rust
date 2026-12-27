@@ -70,9 +70,14 @@ impl Server {
         }
     }
 
-    /// Spawns an item entity, unless plugins take it away again (`ItemSpawnEvent`).
+    /// Spawns an item entity, unless plugins take it away again (`ItemSpawnEvent`). While a
+    /// broken block's drops are held back, they are asked later (see `captured_drops`).
     pub fn spawn_item(&mut self, world: usize, pos: Vec3, stack: Slot, vel: Vec3, pickup_delay: i32) -> Option<i32> {
         let id = self.spawn_item_unannounced(world, pos, stack, vel, pickup_delay)?;
+        if let Some(drops) = &mut self.captured_drops {
+            drops.push((world, id));
+            return Some(id);
+        }
         self.keep_spawned_item(world, id).then_some(id)
     }
 
@@ -151,13 +156,18 @@ impl Server {
     /// The experience a block gives when it is broken with the right tool
     /// (`spawnAfterBreak`): ores, spawners and sculk, none with silk touch.
     pub fn drop_block_experience(&mut self, world: usize, pos: BlockPos, state: u32, tool: Option<&Slot>) {
-        if super::loot::enchantment_level(tool, "minecraft:silk_touch") > 0 || !self.worlds[world].rules.bool("block_drops") {
-            return;
-        }
-        let amount = block_experience(state, &mut rand::thread_rng());
+        let amount = self.block_experience_with(world, state, tool);
         if amount > 0 {
             self.award_experience(world, Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5), amount);
         }
+    }
+
+    /// How much experience a block broken with `tool` gives (one roll).
+    pub(super) fn block_experience_with(&self, world: usize, state: u32, tool: Option<&Slot>) -> i32 {
+        if super::loot::enchantment_level(tool, "minecraft:silk_touch") > 0 || !self.worlds[world].rules.bool("block_drops") {
+            return 0;
+        }
+        block_experience(state, &mut rand::thread_rng())
     }
 
     /// Whether `tool` is the right kind (and tier) of tool to get drops from `state`.

@@ -552,18 +552,55 @@ pub fn on_resource_pack_status(server: &mut Server, id: i32, pack: uuid::Uuid, s
     fire(server, "PlayerResourcePackStatusEvent", "event.resource_pack_status", args);
 }
 
-/// A player is about to break a block. Returns whether the break may proceed.
-pub fn on_block_break(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32) -> bool {
-    let Some(player) = server.players.get(&id) else { return true };
+/// How a block breaks, after `BlockBreakEvent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockBreak {
+    /// Whether the block drops items (`setDropItems`).
+    pub drop_items: bool,
+    /// The experience it drops (`setExpToDrop`).
+    pub exp: i32,
+}
+
+/// A player is about to break a block that would give `exp` experience. `None` if a plugin
+/// cancelled the break.
+pub fn on_block_break(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32, exp: i32) -> Option<BlockBreak> {
+    let unchanged = BlockBreak { drop_items: true, exp };
+    let Some(player) = server.players.get(&id) else { return Some(unchanged) };
     let args = bmap! {
         "uuid" => player.uuid().to_string(),
         "world" => server.worlds[world].name.clone(),
         "x" => pos.x, "y" => pos.y, "z" => pos.z,
         "state" => paper_data::blocks::state_to_string(state),
+        "drop_items" => true,
+        "exp" => exp,
     };
     match fire(server, "BlockBreakEvent", "event.block_break", args) {
-        Some(result) => result.bool("cancelled") != Some(true),
-        None => true,
+        Some(result) if result.bool("cancelled") == Some(true) => None,
+        Some(result) => Some(BlockBreak { drop_items: result.bool("drop_items").unwrap_or(true), exp: result.i32("exp").unwrap_or(exp) }),
+        None => Some(unchanged),
+    }
+}
+
+/// `BlockDropItemEvent`: the block at `pos`, `state` until just now (with the block entity
+/// `tile`), dropped `drops` (world and entity id). Returns the ids of those that stay.
+pub fn on_block_drop_items(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32, tile: Value, drops: &[(usize, i32)]) -> Vec<i32> {
+    let all = || drops.iter().map(|(_, item)| *item).collect();
+    let Some(player) = server.players.get(&id) else { return all() };
+    let args = bmap! {
+        "uuid" => player.uuid().to_string(),
+        "world" => server.worlds[world].name.clone(),
+        "x" => pos.x, "y" => pos.y, "z" => pos.z,
+        "state" => paper_data::blocks::state_to_string(state),
+        "tile" => tile,
+        "items" => Value::List(drops.iter().map(|(_, item)| entity_ref(server, *item)).collect()),
+    };
+    match fire(server, "BlockDropItemEvent", "event.block_drop_items", args) {
+        Some(result) if result.bool("cancelled") == Some(true) => Vec::new(),
+        Some(result) => match result.list("items") {
+            Some(items) => items.iter().filter_map(|item| item.i32("entity")).collect(),
+            None => all(),
+        },
+        None => all(),
     }
 }
 

@@ -58,6 +58,7 @@ public final class HostEvents {
         GATED.put("PlayerCommandPreprocessEvent", PlayerCommandPreprocessEvent.class);
         GATED.put("ServerCommandEvent", ServerCommandEvent.class);
         GATED.put("BlockBreakEvent", BlockBreakEvent.class);
+        GATED.put("BlockDropItemEvent", org.bukkit.event.block.BlockDropItemEvent.class);
         GATED.put("PlayerResourcePackStatusEvent", org.bukkit.event.player.PlayerResourcePackStatusEvent.class);
         GATED.put("BlockPlaceEvent", BlockPlaceEvent.class);
         GATED.put("PlayerMoveEvent", PlayerMoveEvent.class);
@@ -1570,8 +1571,26 @@ public final class HostEvents {
             }
             case "event.block_break" -> {
                 final BlockBreakEvent event = new BlockBreakEvent(this.block(args), this.player(args));
+                event.setExpToDrop(Values.i32(args, "exp", 0));
                 event.callEvent();
-                yield Values.of("cancelled", event.isCancelled());
+                yield Values.of("cancelled", event.isCancelled(), "drop_items", event.isDropItems(), "exp", event.getExpToDrop());
+            }
+            case "event.block_drop_items" -> {
+                // The block is gone; its state (and block entity) as they were come along.
+                final HostBlock block = (HostBlock) this.block(args);
+                final Map<org.bukkit.entity.Item, Object> refs = new java.util.IdentityHashMap<>();
+                final List<org.bukkit.entity.Item> items = new ArrayList<>();
+                for (final Object ref : Values.list(args.get("items"))) {
+                    final Map<String, Object> of = Values.map(ref);
+                    if (io.papermc.paperrs.host.entity.Entities.of(this.server, of) instanceof org.bukkit.entity.Item item) {
+                        items.add(item);
+                        refs.put(item, Values.of("entity", of.get("entity")));
+                    }
+                }
+                final org.bukkit.event.block.BlockDropItemEvent event = new org.bukkit.event.block.BlockDropItemEvent(block,
+                    io.papermc.paperrs.host.world.HostBlockState.of(block, Values.str(args, "state"), args.get("tile")), this.player(args), items);
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled(), "items", event.getItems().stream().map(refs::get).filter(java.util.Objects::nonNull).toList());
             }
             case "event.block_place" -> {
                 // The server places the block once the event allows it; until then the placed

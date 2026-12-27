@@ -1360,12 +1360,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             let world = world_index(server, args)?;
             let (x, y, z) = block_xyz(args)?;
             ensure_chunk(server, world, x, z);
-            let chunk = crate::world::chunk::ChunkPos::of_block(x, z);
-            let Some(nbt) = server.worlds[world].chunks.get(&chunk).and_then(|c| c.block_entities.get(&(y, (z & 15) as u8, (x & 15) as u8))) else { return Ok(Value::Null) };
-            let mut out = Vec::new();
-            paper_nbt::write_network_compound(&mut out, nbt);
-            let name = nbt.get("CustomName").map(|t| Component::from_nbt(t).to_json_string());
-            Ok(bmap! { "nbt" => Value::Bytes(out), "name" => name.map_or(Value::Null, Value::Str) })
+            Ok(tile_value(server, world, paper_protocol::codec::BlockPos::new(x, y, z)))
         }
         // Writes a snapshot's changes to the block entity: tags to replace (`set`, network
         // NBT), tags to remove (`remove`), and the custom name (`name` as JSON, or null to
@@ -2000,4 +1995,15 @@ mod particle_tests {
         assert_eq!(particle_bytes("heart", &Value::Null).unwrap(), [id("minecraft:heart")]);
         assert!(particle_bytes("no_such_particle", &Value::Null).is_err());
     }
+}
+
+/// A block entity's saved NBT (network form) and its custom name as JSON, for a snapshot of
+/// its block state; null where there is none.
+pub fn tile_value(server: &Server, world: usize, pos: paper_protocol::codec::BlockPos) -> Value {
+    let chunk = crate::world::chunk::ChunkPos::of_block(pos.x, pos.z);
+    let Some(nbt) = server.worlds[world].chunks.get(&chunk).and_then(|c| c.block_entities.get(&(pos.y, (pos.z & 15) as u8, (pos.x & 15) as u8))) else { return Value::Null };
+    let mut out = Vec::new();
+    paper_nbt::write_network_compound(&mut out, nbt);
+    let name = nbt.get("CustomName").map(|t| Component::from_nbt(t).to_json_string());
+    bmap! { "nbt" => Value::Bytes(out), "name" => name.map_or(Value::Null, Value::Str) }
 }

@@ -121,7 +121,7 @@ fn a_linked_rust_plugin_hears_events_and_adds_commands() {
             let pos = paper_protocol::codec::BlockPos::new(5, -61, 5);
             let diamond = paper_data::blocks::default_state("minecraft:diamond_block").unwrap();
             let stone = paper_data::blocks::default_state("minecraft:stone").unwrap();
-            (paper_server::plugins::events::on_block_break(s, id, 0, pos, diamond), paper_server::plugins::events::on_block_break(s, id, 0, pos, stone))
+            (paper_server::plugins::events::on_block_break(s, id, 0, pos, diamond, 0).is_some(), paper_server::plugins::events::on_block_break(s, id, 0, pos, stone, 0).is_some())
         })
         .unwrap();
     assert!(!diamond && stone, "diamond kept: {}, stone broken: {stone}", !diamond);
