@@ -87,7 +87,9 @@ event then sees no listeners), and calls that fire events (`player.kick`) are wa
 
 Blocks are read a section at a time (`world.section`: its palette of states, two bytes of
 palette index per block and where it has block entities), kept until something crosses the
-bridge (the host's epoch: every waited call, and every call of the server into the host).
+bridge (the host's epoch: every waited call, and every call of the server into the host; not
+what the main thread sends only for clients, such as a message or a sound, which changes
+nothing the host caches: `CraftServer.ONLY_TELLS_CLIENTS`).
 Changes the host's main thread makes without physics (all of WorldEdit's edits in its usual
 mode, and Bukkit's `setType(type, false)` unless a block entity goes with it: a chest
 replaced by another block drops its items and fires events, so that is a call) change only
