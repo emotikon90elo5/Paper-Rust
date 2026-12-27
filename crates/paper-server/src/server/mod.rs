@@ -21,6 +21,8 @@ pub mod commands;
 mod handlers;
 mod join;
 mod combat;
+mod dispensing;
+mod wind;
 mod beds;
 mod machines;
 mod mining;

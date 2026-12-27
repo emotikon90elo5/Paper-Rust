@@ -534,7 +534,7 @@ impl Server {
     }
 
     /// `DefaultDispenseItemBehavior`: one item flies out of the front.
-    fn drop_from(&mut self, world: usize, pos: BlockPos, facing: Face, stack: ItemStack) -> ItemStack {
+    pub(super) fn drop_from(&mut self, world: usize, pos: BlockPos, facing: Face, stack: ItemStack) -> ItemStack {
         let (dx, dy, dz) = facing.offset();
         let center = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
         let mut spawn = center.add(Vec3::new(0.7 * dx as f64, 0.7 * dy as f64, 0.7 * dz as f64));
@@ -735,6 +735,10 @@ impl Server {
                 survival::hurt_item(&mut slot, 1, false);
                 slot.0
             }
+            "minecraft:firework_rocket" => self.dispense_firework(world, pos, facing, stack),
+            "minecraft:wind_charge" => self.dispense_wind_charge(world, pos, facing, stack),
+            cart if cart.ends_with("minecart") => self.dispense_minecart(world, pos, facing, stack),
+            shulker if shulker.ends_with("shulker_box") => self.dispense_shulker_box(world, pos, facing, stack),
             // `BoatDispenseItemBehavior`: a boat on the water in front (or over water one block
             // down), facing away from the dispenser; anywhere else the item flies out.
             boat if super::boats::is_boat(boat) => {
@@ -785,7 +789,7 @@ impl Server {
 
     /// The dispenser's sound (1000 dispensed, 1001 failed, 1002 shot, 1018 fire charge) and its
     /// smoke (`playSound`, `playAnimation`).
-    fn dispensed(&mut self, world: usize, pos: BlockPos, facing: Face, sound: i32) {
+    pub(super) fn dispensed(&mut self, world: usize, pos: BlockPos, facing: Face, sound: i32) {
         self.broadcast_level_event(world, sound, pos, 0, false);
         self.broadcast_level_event(world, 2000, pos, facing.data_value(), false);
     }

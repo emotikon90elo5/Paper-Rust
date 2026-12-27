@@ -438,3 +438,108 @@ fn crafters_craft_on_a_pulse_fill_evenly_and_switch_slots_off() {
     assert_eq!(prop(state_at(&server, BlockPos::new(12, -60, 10)), "orientation"), Some("north_up"));
     server.stop();
 }
+
+fn entities_named(server: &paper_server::RunningServer, name: &'static str) -> Vec<((f64, f64, f64), (f64, f64, f64))> {
+    server.handle.run(move |s| s.worlds[0].entities.values().filter(|e| e.info.name == name && !e.removed).map(|e| ((e.pos.x, e.pos.y, e.pos.z), (e.vel.x, e.vel.y, e.vel.z))).collect()).unwrap()
+}
+
+#[test]
+fn dispensers_launch_fireworks_and_wind_charges() {
+    let server = server();
+    let _alice = join(&server, "Alice");
+    let d = BlockPos::new(8, -55, 4);
+    fire_dispenser(&server, d, "east", vec![Slot::of(item("minecraft:firework_rocket"), 2)]);
+    wait_until("the rocket", TIMEOUT, || !entities_named(&server, "minecraft:firework_rocket").is_empty());
+    let (pos, vel) = entities_named(&server, "minecraft:firework_rocket")[0];
+    assert!(pos.0 > 9.0 && vel.0 > 0.3 && vel.1.abs() < 0.1, "shot straight ahead: {pos:?} {vel:?}");
+    assert_eq!(count_of(&dispenser_items(&server, d), "minecraft:firework_rocket"), 1);
+
+    // A wind charge shot at the floor bursts and throws the pig beside it, without harming it.
+    let pig = server
+        .handle
+        .run(|s| s.spawn_mob(0, "minecraft:pig", paper_server::world::entity::Vec3::new(13.8, -60.0, 8.5), paper_server::server::mobs::SpawnReason::Command).unwrap())
+        .unwrap();
+    // (Unaware, it stays put unless something pushes it.)
+    let health = server
+        .handle
+        .run(move |s| {
+            let e = s.worlds[0].entities.get_mut(&pig).unwrap();
+            e.flags.unaware = true;
+            e.mob().unwrap().living.health
+        })
+        .unwrap();
+    let d = BlockPos::new(12, -57, 8);
+    fire_dispenser(&server, d, "down", vec![Slot::of(item("minecraft:wind_charge"), 1)]);
+    wait_until("the pig thrown", TIMEOUT, || server.handle.run(move |s| s.worlds[0].entities[&pig].pos.x > 14.1).unwrap());
+    assert!(dispenser_items(&server, d).iter().all(Slot::is_empty));
+    assert!(entities_named(&server, "minecraft:wind_charge").is_empty(), "it burst");
+    assert_eq!(server.handle.run(move |s| s.worlds[0].entities[&pig].mob().unwrap().living.health).unwrap(), health);
+    server.stop();
+}
+
+#[test]
+fn dispensers_put_minecarts_on_rails() {
+    let server = server();
+    let _alice = join(&server, "Alice");
+    let rail = blocks::default_state("minecraft:rail").unwrap();
+    let kinds = ["minecraft:minecart", "minecraft:chest_minecart", "minecraft:furnace_minecart", "minecraft:tnt_minecart", "minecraft:hopper_minecart", "minecraft:command_block_minecart"];
+    for (i, kind) in kinds.iter().copied().enumerate() {
+        let z = 2 + 2 * i as i32;
+        let d = BlockPos::new(8, -60, z);
+        set(&server, BlockPos::new(9, -60, z), rail);
+        fire_dispenser(&server, d, "east", vec![Slot::of(item(kind), 1)]);
+        wait_until(kind, TIMEOUT, || entities_named(&server, kind).len() == 1);
+        let (pos, _) = entities_named(&server, kind)[0];
+        assert!((pos.0 - 9.625).abs() < 0.01 && (pos.1 + 59.9).abs() < 0.11, "{kind} at {pos:?}");
+        assert!(dispenser_items(&server, d).iter().all(Slot::is_empty));
+    }
+    // With no rail in front the minecart flies out as an item.
+    let d = BlockPos::new(14, -60, 2);
+    fire_dispenser(&server, d, "east", vec![Slot::of(item("minecraft:minecart"), 2)]);
+    wait_until("the item", TIMEOUT, || count_of(&dispenser_items(&server, d), "minecraft:minecart") == 1);
+    wait_until("the dropped item", TIMEOUT, || !entities_named(&server, "minecraft:item").is_empty());
+    assert_eq!(entities_named(&server, "minecraft:minecart").len(), 1);
+    server.stop();
+}
+
+/// A shulker box holding five diamonds in its second slot.
+fn full_shulker_box() -> paper_protocol::types::ItemStack {
+    use paper_protocol::codec::WriteExt;
+    let mut stack = paper_protocol::types::ItemStack::new(item("minecraft:shulker_box"), 1);
+    let mut contents = Vec::new();
+    contents.put_varint(2);
+    contents.put_bool(false);
+    contents.put_bool(true);
+    contents.put_varint(item("minecraft:diamond"));
+    contents.put_varint(5);
+    contents.put_varint(0);
+    contents.put_varint(0);
+    let ty = paper_data::registries::id("minecraft:data_component_type", "minecraft:container").unwrap() as i32;
+    stack.added.push((ty, contents));
+    stack
+}
+
+#[test]
+fn dispensers_place_shulker_boxes_with_their_contents() {
+    let server = server();
+    let _alice = join(&server, "Alice");
+    // Over the floor it opens upwards; over air, away from the dispenser.
+    for (d, opens) in [(BlockPos::new(8, -60, 4), "up"), (BlockPos::new(8, -57, 8), "east")] {
+        fire_dispenser(&server, d, "east", vec![Slot(Some(full_shulker_box()))]);
+        let front = BlockPos::new(d.x + 1, d.y, d.z);
+        wait_until("the box", TIMEOUT, || state_at(&server, front) != blocks::AIR);
+        assert_eq!(prop(state_at(&server, front), "facing"), Some(opens));
+        let held = server.handle.run(move |s| s.container_items(0, front)).unwrap();
+        assert!(held[0].is_empty());
+        assert_eq!(held[1], Slot::of(item("minecraft:diamond"), 5));
+        assert!(dispenser_items(&server, d).iter().all(Slot::is_empty));
+    }
+    // With no room it stays in the dispenser.
+    let d = BlockPos::new(8, -60, 12);
+    set(&server, BlockPos::new(9, -60, 12), blocks::default_state("minecraft:stone").unwrap());
+    fire_dispenser(&server, d, "east", vec![Slot(Some(full_shulker_box()))]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(dispenser_items(&server, d)[0], Slot(Some(full_shulker_box())));
+    assert!(entities_named(&server, "minecraft:item").is_empty());
+    server.stop();
+}

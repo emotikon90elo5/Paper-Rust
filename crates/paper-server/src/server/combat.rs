@@ -1100,7 +1100,7 @@ impl Server {
 }
 
 /// How much of a box the explosion can see (`getSeenPercent`).
-fn seen_percent(world: &World, center: Vec3, b: &Aabb) -> f64 {
+pub(super) fn seen_percent(world: &World, center: Vec3, b: &Aabb) -> f64 {
     let size = b.max.sub(b.min);
     let step = |d: f64| 1.0 / (d * 2.0 + 1.0);
     let (sx, sy, sz) = (step(size.x), step(size.y), step(size.z));
