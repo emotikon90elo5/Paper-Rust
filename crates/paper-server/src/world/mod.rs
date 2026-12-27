@@ -182,8 +182,8 @@ pub struct World {
     pub proto: HashMap<ChunkPos, ProtoEntry>,
     /// Unfinished chunks a decoration job has taken.
     locked: HashSet<ChunkPos>,
-    /// Chunks whose saved structure starts the generator has read (each once per run).
-    structures_read: Arc<parking_lot::Mutex<HashSet<ChunkPos>>>,
+    /// Chunks whose saved structure starts the generator has read, or is reading.
+    structures_read: StructuresRead,
     /// Centers of decoration jobs in flight.
     decorating: HashSet<ChunkPos>,
     /// Chunks being turned from unfinished into finished ones.
@@ -194,6 +194,11 @@ pub struct World {
     /// stays, empty, as worlds are known by their index.
     pub unloaded: bool,
 }
+
+/// The chunks whose saved structure starts were read: each once, as reading them again after
+/// they were used would bring back older state. Jobs that need the same chunk's starts wait
+/// until they are read; others do not.
+type StructuresRead = Arc<parking_lot::Mutex<HashMap<ChunkPos, Arc<std::sync::OnceLock<()>>>>>;
 
 /// The world border (`WorldBorder`): a square around a center, which can move to another
 /// size over a number of ticks; players outside it take damage.
@@ -619,21 +624,21 @@ impl World {
             // Vanilla generation continues the structures saved with chunks: this chunk's
             // starts, and before generating, those of saved chunks around it.
             if let Some(g) = generator.staged() {
-                let mut read = structures_read.lock();
+                let read_once = |at: ChunkPos, read: &dyn Fn()| {
+                    let cell = structures_read.lock().entry(at).or_default().clone();
+                    cell.get_or_init(read);
+                };
                 if let Some(saved) = loaded.as_mut().and_then(|c| c.saved_structures.take()) {
-                    read_structures(g, &mut read, p, &saved);
+                    read_once(p, &|| read_structures(g, p, &saved));
                 }
                 if let (None, Some(storage)) = (&loaded, &storage) {
                     for (sx, sz) in g.inner.structure_start_chunks(p.x, p.z) {
                         let at = ChunkPos::new(sx, sz);
-                        if read.contains(&at) {
-                            continue;
-                        }
-                        match storage.load_structures(at) {
-                            Ok(Some(saved)) => read_structures(g, &mut read, at, &saved),
+                        read_once(at, &|| match storage.load_structures(at) {
+                            Ok(Some(saved)) => read_structures(g, at, &saved),
                             Ok(None) => {}
                             Err(e) => log::warn!("Could not read the structures of chunk {sx},{sz}: {e:#}"),
-                        }
+                        });
                     }
                 }
             }
@@ -1327,12 +1332,8 @@ fn structures_to_save(generator: &Arc<dyn Generator>, pos: ChunkPos) -> Option<p
     generator.staged().map(|g| g.inner.save_structures(pos.x, pos.z))
 }
 
-/// Gives the generator a chunk's saved structure starts, once per chunk and run (reading
-/// them again after they were used would bring back older state).
-fn read_structures(g: &staged::VanillaGenerator, read: &mut HashSet<ChunkPos>, pos: ChunkPos, saved: &paper_nbt::Compound) {
-    if !read.insert(pos) {
-        return;
-    }
+/// Gives the generator a chunk's saved structure starts (see [`StructuresRead`]).
+fn read_structures(g: &staged::VanillaGenerator, pos: ChunkPos, saved: &paper_nbt::Compound) {
     let result = g.inner.load_structures(pos.x, pos.z, saved);
     for (structure, why) in &result.recomputed {
         log::warn!("The saved start of {structure} in chunk {},{} could not be read ({why}); it is placed as the seed has it", pos.x, pos.z);
