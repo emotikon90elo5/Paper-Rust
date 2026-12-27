@@ -23,6 +23,7 @@
 
 pub mod api;
 pub mod attributes;
+mod block_support;
 pub mod bossbar;
 pub mod entity;
 pub mod events;

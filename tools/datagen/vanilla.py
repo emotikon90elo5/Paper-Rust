@@ -37,7 +37,7 @@ ROOT = "minecraft:root"
 class BlockInfo:
     __slots__ = ("name", "cls", "hardness", "blast_resistance", "is_air", "replaceable",
                  "has_collision", "has_block_entity", "light_const", "overrides_fluid_state",
-                 "overrides_collision", "light_fn", "notes")
+                 "overrides_collision", "light_fn", "sound", "overrides_sound", "overrides_survival", "notes")
 
     def __init__(self, name):
         self.name = name
@@ -52,6 +52,9 @@ class BlockInfo:
         self.overrides_fluid_state = None
         self.overrides_collision = None
         self.light_fn = None                # props dict -> int | None, for state dependent emission
+        self.sound = None                   # SoundType of the properties, see _sound_type
+        self.overrides_sound = None         # the block picks its sound type per state
+        self.overrides_survival = None      # the block cannot stay just anywhere (canSurvive)
         self.notes = []
 
 
@@ -81,6 +84,7 @@ class Vanilla:
         self.blocks = {}            # block id -> BlockInfo
         self.items = {}             # item id -> ItemInfo
         self.block_to_item = {}     # block id -> item id   (Item.BY_BLOCK, i.e. Block.asItem())
+        self.pot_sounds = []        # SoundType.DECORATED_POT and .DECORATED_POT_CRACKED
         self.cross_ref_problems = []
         self.default_feature_flags = None
         self.all_feature_flags = None
@@ -447,6 +451,27 @@ def _num(ev, v):
     return None
 
 
+SOUND_TYPE = "net/minecraft/world/level/block/SoundType"
+
+
+def _sound_type(ev, value):
+    """A SoundType as (volume, pitch, break, step, place, hit, fall), or None."""
+    st = ev.force(value)
+    if not isinstance(st, Obj):
+        return None
+    volume, pitch = _num(ev, st.fields.get("volume")), _num(ev, st.fields.get("pitch"))
+    events = []
+    for name in ("breakSound", "stepSound", "placeSound", "hitSound", "fallSound"):
+        event = ev.force(st.fields.get(name))
+        location = ev.force(event.fields.get("location")) if isinstance(event, Obj) else None
+        if location is None:
+            return None
+        events.append(str(location))
+    if volume is None or pitch is None:
+        return None
+    return (_f(volume), _f(pitch)) + tuple(events)
+
+
 PROPERTY = "net/minecraft/world/level/block/state/properties/Property"
 BOOLEAN_PROPERTY = "net/minecraft/world/level/block/state/properties/BooleanProperty"
 INTEGER_PROPERTY = "net/minecraft/world/level/block/state/properties/IntegerProperty"
@@ -558,6 +583,14 @@ def _blocks_and_items(ev, run, out):
         if not isinstance(key, RKey) or str(key.ident) != r.ident:
             info.notes.append("properties object carries id %r" % (key,))
             continue
+        info.sound = _sound_type(ev, props.fields.get("soundType"))
+        info.overrides_sound = _declares_between(
+            cp, b.cls, BLOCK_BEHAVIOUR, "getSoundType",
+            "(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/SoundType;")
+        info.overrides_survival = _declares_between(
+            cp, b.cls, BLOCK_BEHAVIOUR, "canSurvive",
+            "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;"
+            "Lnet/minecraft/core/BlockPos;)Z")
         dt = _num(ev, props.fields.get("destroyTime", 0.0))
         er = _num(ev, b.fields.get("explosionResistance"))
         er2 = _num(ev, props.fields.get("explosionResistance", 0.0))
@@ -583,6 +616,12 @@ def _blocks_and_items(ev, run, out):
                 pass
             if info.light_const is None:
                 info.light_fn = _light_fn(ev, le)
+
+    try:
+        out.pot_sounds = [_sound_type(ev, ev.static_value(SOUND_TYPE, name))
+                          for name in ("DECORATED_POT", "DECORATED_POT_CRACKED")]
+    except Abort as e:
+        out.cross_ref_problems.append("SoundType.DECORATED_POT: " + e.msg)
 
     # ---- items
     item_by_identity = {}

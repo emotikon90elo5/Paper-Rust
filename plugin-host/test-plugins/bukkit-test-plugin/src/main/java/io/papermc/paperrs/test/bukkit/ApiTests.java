@@ -1367,11 +1367,27 @@ final class ApiTests implements Listener, CommandExecutor {
         check(failures, state.update(true) && block.getType() == Material.GOLD_BLOCK, "forced update " + block.getType());
 
         try {
-            block.getBlockData().getSoundGroup();
-            failures.add("getSoundGroup returned");
+            block.getBlockData().getMapColor();
+            failures.add("getMapColor returned");
         } catch (UnsupportedOperationException e) {
-            check(failures, e.getMessage().contains("BlockData#getSoundGroup"), e.getMessage());
+            check(failures, e.getMessage().contains("BlockData#getMapColor"), e.getMessage());
         }
+        // Support, where the server knows the rule: a torch needs something under it.
+        final org.bukkit.block.data.BlockData torch = Material.TORCH.createBlockData();
+        final Location high = base.clone().add(0, 30, 0);
+        check(failures, !torch.isSupported(high) && !torch.isSupported(high.getBlock()), "a torch in the air");
+        high.clone().subtract(0, 1, 0).getBlock().setType(Material.STONE, false);
+        check(failures, torch.isSupported(high) && torch.isSupported(high.getBlock()), "a torch on stone");
+        high.clone().subtract(0, 1, 0).getBlock().setType(Material.AIR, false);
+        check(failures, Material.STONE.createBlockData().isSupported(high), "stone needs nothing");
+        try {
+            Material.WHEAT.createBlockData().isSupported(high);
+            failures.add("isSupported of wheat returned");
+        } catch (UnsupportedOperationException e) {
+            check(failures, e.getMessage().contains("BlockData#isSupported"), e.getMessage());
+        }
+        check(failures, block.getBlockData().getSoundGroup().getPlaceSound() == org.bukkit.Sound.BLOCK_WOOD_PLACE
+            || block.getBlockData().getSoundGroup().getPlaceSound() == org.bukkit.Sound.BLOCK_METAL_PLACE, "sound of " + block.getType());
         // A block only this player sees.
         player.sendBlockChange(base.clone().add(0, 1, 0), Material.DIAMOND_BLOCK.createBlockData());
         report(player, "blockdata", failures);

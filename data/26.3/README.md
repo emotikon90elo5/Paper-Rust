@@ -18,6 +18,7 @@ These JSON files are compiled into the `paper-data` crate by its build script.
 | `block_behaviour.json` | per block state: sturdy faces, legacy solid, redstone conductor, comparator output, piston reaction, full collision faces, note block instrument |
 | `block_physics.json` | per block state: collision shapes and behaviour flags; per block: loot table, friction, speed and jump factors; block entity types |
 | `item_components.json` | default components of items that behave differently (durability, food, tools, weapons, attributes, equipment slots, fuel) |
+| `block_api.json` | for the plugin API: each block's sound type (volume, pitch, break/step/place/hit/fall sounds, and the states of the one block that differs), and the blocks that need support |
 | `item_providers.json` | the items that provide an armour trim material (`provides_trim_material`) or banner patterns (`provides_banner_patterns`) |
 | `entities.json` | entity types: size, eye height, category, attributes, health, experience, spawn rules, sounds |
 | `entity_data.json` | the entity metadata layout (field index and serializer) of each entity type |
@@ -51,6 +52,8 @@ exact inputs, the method and the full list of checks
   `game_rules.json`) by `tools/datagen/pumpkin_extra.py`, which checks item ids
   and block state ids against `items.json` / `blocks.json` and game rule names
   against the `minecraft:game_rule` registry. The same licence note applies.
+* `block_api.json` is written by `tools/datagen/block_api.py` from the jar's bytecode, like
+  the ids above; none of its code is run.
 * `item_providers.json` is written by `tools/datagen/item_providers.py` from the default
   item components of misode/mcmeta `26.3-summary` (`item_components/data.json`), checking
   the items against `items.json`.

@@ -1187,6 +1187,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             }
             applied.map(|n| Value::Int(n as i64))
         }
+        "world.can_survive" => Ok(super::block_support::can_survive(server, world_index(server, args)?, block_xyz(args)?, args.str("state").unwrap_or(""))?),
         "world.block_entity" => {
             // A block entity as saved (named NBT, with its id and position), or null.
             let world = world_index(server, args)?;
