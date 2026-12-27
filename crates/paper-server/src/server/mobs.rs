@@ -107,6 +107,7 @@ impl SpawnReason {
             SpawnReason::Bucket => "BUCKET",
             SpawnReason::Built if entity == "minecraft:snow_golem" => "BUILD_SNOWMAN",
             SpawnReason::Built if entity == "minecraft:wither" => "BUILD_WITHER",
+            SpawnReason::Built if entity == "minecraft:copper_golem" => "BUILD_COPPERGOLEM",
             SpawnReason::Built => "BUILD_IRONGOLEM",
             SpawnReason::Hatched => "EGG",
             SpawnReason::Lightning => "LIGHTNING",

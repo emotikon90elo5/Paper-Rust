@@ -1,6 +1,7 @@
 //! Golems built from blocks (`CarvedPumpkinBlock.trySpawnGolem`): a carved pumpkin or jack
 //! o'lantern put on two snow blocks makes a snow golem, and on a T of four iron blocks (with
-//! nothing beside its head or its leg) an iron golem. The blocks become the golem. As with
+//! nothing beside its head or its leg) an iron golem, and on a copper block a copper golem.
+//! The blocks become the golem (the copper block a copper chest). As with
 //! vanilla's `BlockPattern`, the shapes count in any orientation, sideways and upside down
 //! too.
 //!
@@ -16,6 +17,7 @@ use paper_data::blocks;
 use paper_protocol::codec::BlockPos;
 use paper_protocol::packets::play;
 
+const COPPER_GOLEM: &str = "minecraft:copper_golem";
 pub const WITHER: &str = "minecraft:wither";
 /// How long a new wither charges up, in ticks.
 pub const SPAWN_CHARGE: i32 = 220;
@@ -64,7 +66,19 @@ pub fn golem_at(world: &World, head: BlockPos, head_placed: bool) -> Option<(&'s
             }
         }
     }
+    // A block of copper below the head, whatever its age or wax.
+    for up in DIRS {
+        let body = step(head, up, -1);
+        if world.block_at(body.x, body.y, body.z).is_some_and(|s| in_tag(s, "minecraft:copper")) {
+            return Some((COPPER_GOLEM, vec![head, body], head));
+        }
+    }
     None
+}
+
+/// How weathered a copper block is, counted as `WeatherState` does.
+fn weathering(name: &str) -> i32 {
+    ["exposed_", "weathered_", "oxidized_"].iter().position(|age| name.contains(age)).map_or(0, |i| i as i32 + 1)
 }
 
 fn is_wither_skull(name: &str) -> bool {
@@ -184,6 +198,22 @@ impl Server {
     pub(super) fn try_spawn_golem(&mut self, world: usize, head: BlockPos) {
         let Some((kind, parts, stands)) = golem_at(&self.worlds[world], head, true) else { return };
         let at = Vec3::new(stands.x as f64 + 0.5, stands.y as f64 + 0.05, stands.z as f64 + 0.5);
-        self.build_golem(world, kind, at, &parts, |_| {});
+        // A copper golem takes its age from the copper block, which turns into a copper chest
+        // facing as the pumpkin did.
+        let copper = (kind == COPPER_GOLEM).then(|| {
+            let state = |p: BlockPos| self.worlds[world].block_at(p.x, p.y, p.z).unwrap_or(blocks::AIR);
+            let name = blocks::block_of_state(state(parts[1])).name;
+            let facing = blocks::property(state(head), "facing").unwrap_or("north");
+            let chest = blocks::default_state(&format!("{}_chest", name.trim_end_matches("_block"))).and_then(|c| blocks::with_property(c, "facing", facing));
+            (parts[1], chest, weathering(name))
+        });
+        let spawned = self.build_golem(world, kind, at, &parts, |e| {
+            if let (Some((_, _, age)), Some(m)) = (copper, e.mob_mut()) {
+                m.variant = age;
+            }
+        });
+        if let Some((pos, Some(chest), _)) = copper.filter(|_| spawned) {
+            self.set_block_and_update(world, pos, chest);
+        }
     }
 }

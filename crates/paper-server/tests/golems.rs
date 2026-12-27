@@ -297,3 +297,28 @@ fn dispensers_place_the_skulls_of_a_wither() {
     assert_eq!(left, Slot::of(skull, 1), "one skull used");
     server.stop();
 }
+
+#[test]
+fn pumpkins_on_copper_make_copper_golems() {
+    let server = start_server(|_| {});
+    let _alice = join(&server);
+    for (x, copper, chest, age) in [(10, "minecraft:copper_block", "minecraft:copper_chest", 0), (14, "minecraft:exposed_copper", "minecraft:exposed_copper_chest", 1), (18, "minecraft:waxed_oxidized_copper", "minecraft:waxed_oxidized_copper_chest", 3)] {
+        let body = BlockPos::new(x, -60, 8);
+        set(&server, body, copper);
+        let pumpkin = blocks::with_property(blocks::default_state("minecraft:carved_pumpkin").unwrap(), "facing", "east").unwrap();
+        server.handle.run(move |s| s.set_block_and_update(0, BlockPos::new(x, -59, 8), pumpkin)).unwrap();
+        wait_for(&server, "minecraft:copper_golem", body);
+        assert_eq!(block(&server, body), chest);
+        assert_eq!(block(&server, BlockPos::new(x, -59, 8)), "minecraft:air");
+        let (facing, state) = server
+            .handle
+            .run(move |s| {
+                let chest = s.worlds[0].block_at(body.x, body.y, body.z).unwrap();
+                let golem = s.worlds[0].entities.values().find(|e| e.info.name == "minecraft:copper_golem" && (e.pos.x - x as f64 - 0.5).abs() < 1.5).unwrap();
+                (blocks::property(chest, "facing"), golem.mob().unwrap().variant)
+            })
+            .unwrap();
+        assert_eq!((facing, state), (Some("east"), age));
+    }
+    server.stop();
+}

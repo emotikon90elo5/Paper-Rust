@@ -206,6 +206,9 @@ pub fn entity_to_nbt_in(e: &Entity, dimension: &str) -> Option<Compound> {
                 "minecraft:rabbit" => {
                     c.insert("RabbitType", Tag::Int(mob.variant));
                 }
+                "minecraft:copper_golem" => {
+                    c.insert("weather_state", Tag::String(WEATHER_STATES[mob.variant.clamp(0, 3) as usize].to_owned()));
+                }
                 "minecraft:parrot" | "minecraft:axolotl" => {
                     c.insert("Variant", Tag::Int(mob.variant));
                 }
@@ -312,6 +315,9 @@ fn hanging_from_nbt(name: &str, c: &Compound) -> Option<super::hanging::Hanging>
     h.fixed = c.bool("Fixed").unwrap_or(false);
     Some(h)
 }
+
+/// `WeatheringCopper.WeatherState`, as copper golems save it.
+const WEATHER_STATES: [&str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
 
 /// An entity from its saved form, with a new runtime `id`.
 /// A mob's saved variant: a key of its variant registry (its default if none is saved), a
