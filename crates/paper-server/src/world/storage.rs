@@ -174,7 +174,13 @@ impl RegionFile {
             bail!("chunk {},{} has an entry but no data", pos.x, pos.z);
         }
         let compressed = if kind & 0x80 != 0 {
-            std::fs::read(self.external_path(pos)).with_context(|| format!("reading the external data of chunk {},{}", pos.x, pos.z))?
+            let data = std::fs::read(self.external_path(pos)).with_context(|| format!("reading the external data of chunk {},{}", pos.x, pos.z))?;
+            // A crash before the header changed leaves the entry of another server's version,
+            // which may name another compression, with the file this server wrote.
+            if data.starts_with(&ZLIB_MAGIC) {
+                return Ok(Some((ZLIB, data)));
+            }
+            data
         } else {
             if length - 1 > count * SECTOR - 5 {
                 bail!("chunk {},{} claims {} bytes but has {} sectors", pos.x, pos.z, length, count);
@@ -328,6 +334,8 @@ fn commit_region(region: &Mutex<RegionFile>) -> Result<()> {
 
 /// The compression type of zlib, which this server writes.
 const ZLIB: u8 = 2;
+/// How the zlib data this server writes starts (NBT and the other compressions do not).
+const ZLIB_MAGIC: [u8; 2] = [0x78, 0x9C];
 
 fn compress(nbt: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = ZlibEncoder::new(Vec::with_capacity(nbt.len() / 4), Compression::default());
@@ -1045,16 +1053,14 @@ impl IoJob {
         }
     }
 
-    /// It is on disk: reads need not find it in the pending tables any more.
+    /// It is on disk: reads need not find it in the pending tables any more, unless a newer
+    /// version is there.
     fn finish(self) {
-        if !self.is_current() {
-            return;
-        }
         match self {
-            IoJob::Chunk(storage, chunk) => drop(storage.pending.lock().remove(&chunk.snapshot.pos)),
-            IoJob::Entities(storage, pos, _) => drop(storage.pending_entities.lock().remove(&pos)),
-            IoJob::Player(storage, uuid, _) => drop(storage.pending_players.lock().remove(&uuid)),
-            IoJob::Stats(storage, uuid, _) => drop(storage.pending_stats.lock().remove(&uuid)),
+            IoJob::Chunk(storage, chunk) => remove_same(&storage.pending, &chunk.snapshot.pos, &chunk),
+            IoJob::Entities(storage, pos, data) => remove_same(&storage.pending_entities, &pos, &data),
+            IoJob::Player(storage, uuid, data) => remove_same(&storage.pending_players, &uuid, &data),
+            IoJob::Stats(storage, uuid, bytes) => remove_same(&storage.pending_stats, &uuid, &bytes),
             IoJob::File { .. } | IoJob::Flush(_) => {}
         }
     }
@@ -1068,6 +1074,14 @@ impl IoJob {
             IoJob::File { path, .. } => path.display().to_string(),
             IoJob::Flush(_) => String::new(),
         }
+    }
+}
+
+/// Takes `value` out of a pending table if it is still the one there.
+fn remove_same<K: std::hash::Hash + Eq, V>(pending: &Mutex<HashMap<K, Arc<V>>>, key: &K, value: &Arc<V>) {
+    let mut pending = pending.lock();
+    if pending.get(key).is_some_and(|p| Arc::ptr_eq(p, value)) {
+        pending.remove(key);
     }
 }
 
@@ -1992,6 +2006,14 @@ mod tests {
         region.sync().unwrap();
         assert!(!external.exists());
         assert_eq!(region.read(pos).unwrap().unwrap(), small);
+        // Another server's huge chunk, compressed with gzip, replaced up to the header.
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(&huge).unwrap();
+        region.write_compressed(pos, 1, &gzip.finish().unwrap()).unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap(), huge);
+        let newer = noise(1_200_000, 5);
+        region.stage(pos, ZLIB, &compress(&newer).unwrap()).unwrap();
+        assert_eq!(RegionFile::open(&path, false).unwrap().unwrap().read(pos).unwrap().unwrap(), newer);
         // Small and at once huge again: the file is in use.
         region.stage(pos, ZLIB, &compress(&small).unwrap()).unwrap();
         region.stage(pos, ZLIB, &compress(&huge).unwrap()).unwrap();
