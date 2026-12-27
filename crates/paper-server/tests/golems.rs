@@ -179,3 +179,146 @@ fn snow_golems_leave_snow_melt_in_rain_and_throw_snowballs() {
     }
     server.stop();
 }
+
+/// A wither's blocks without its skulls: the T of soul sand and soul soil at `foot`, the
+/// skulls' places two blocks above it, the arms reaching along `side`.
+fn soul_t(server: &paper_server::RunningServer, foot: BlockPos, up: (i32, i32, i32), side: (i32, i32, i32)) -> [BlockPos; 3] {
+    let at = |u: i32, s: i32| BlockPos::new(foot.x + up.0 * u + side.0 * s, foot.y + up.1 * u + side.1 * s, foot.z + up.2 * u + side.2 * s);
+    set(server, at(0, 0), "minecraft:soul_sand");
+    set(server, at(1, 0), "minecraft:soul_soil");
+    set(server, at(1, -1), "minecraft:soul_sand");
+    set(server, at(1, 1), "minecraft:soul_sand");
+    [at(2, -1), at(2, 0), at(2, 1)]
+}
+
+fn withers(server: &paper_server::RunningServer) -> Vec<(f64, f64, f64, i32, f32, i32)> {
+    server.handle.run(|s| s.worlds[0].entities.iter().filter(|(_, e)| e.info.name == "minecraft:wither" && !e.removed).map(|(id, e)| (e.pos.x, e.pos.y, e.pos.z, e.mob().map_or(0, |m| m.spawn_charge), e.mob().map_or(0.0, |m| m.living.health), *id)).collect()).unwrap()
+}
+
+fn give(server: &paper_server::RunningServer, stack: Slot) {
+    server
+        .handle
+        .run(move |s| {
+            let id = *s.players.keys().next().unwrap();
+            let held = 36 + s.players[&id].held_slot as usize;
+            s.set_inventory_slot(id, held, stack);
+        })
+        .unwrap();
+}
+
+#[test]
+fn skulls_on_soul_blocks_make_a_wither() {
+    let server = start_server(|c| {
+        c.properties.difficulty = paper_server::config::Difficulty::Easy;
+        c.properties.gamemode = paper_server::config::GameMode::Creative;
+    });
+    server.handle.run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false))).unwrap();
+    let mut alice = join(&server);
+    // The player places the last skull, clicking on top of the block below it.
+    let foot = BlockPos::new(10, -60, 8);
+    let skulls = soul_t(&server, foot, (0, 1, 0), (0, 0, 1));
+    set(&server, skulls[0], "minecraft:wither_skeleton_skull");
+    set(&server, skulls[1], "minecraft:wither_skeleton_skull");
+    assert!(withers(&server).is_empty());
+    alice.move_to(8.5, -60.0, 8.5);
+    give(&server, Slot::of(paper_data::items::id("minecraft:wither_skeleton_skull").unwrap() as i32, 1));
+    let below = BlockPos::new(skulls[2].x, skulls[2].y - 1, skulls[2].z);
+    alice.send(&play::UseItemOn { hand: paper_protocol::codec::VarInt(0), pos: below, face: paper_protocol::codec::VarInt(1), cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5, inside_block: false, world_border_hit: false, sequence: paper_protocol::codec::VarInt(1) });
+    wait_for(&server, "minecraft:wither", foot);
+    for p in skulls.into_iter().chain([foot, below]) {
+        assert_eq!(block(&server, p), "minecraft:air", "{p:?}");
+    }
+    // It charges up: a third of its health at first, healing, and no harm reaches it.
+    let (_, y, _, charge, health, id) = withers(&server)[0];
+    assert!((y + 59.45).abs() < 0.01, "{y}");
+    assert!(charge > 100 && health < 200.0, "{charge} {health}");
+    let hurt = server.handle.run(move |s| s.hurt_entity(0, id, paper_server::server::survival::Damage::new("minecraft:generic"), 50.0)).unwrap();
+    assert!(!hurt);
+    // At the end it blows up, breaking the blocks around.
+    set(&server, BlockPos::new(12, -59, 8), "minecraft:dirt");
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&id).unwrap().mob_mut().unwrap().spawn_charge = 3).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while block(&server, BlockPos::new(12, -59, 8)) != "minecraft:air" {
+        assert!(Instant::now() < deadline, "no blast");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&id).unwrap().removed = true).unwrap();
+
+    // Any orientation counts: upside down, and lying flat.
+    for (foot, up, side) in [(BlockPos::new(24, -55, 8), (0, -1, 0), (1, 0, 0)), (BlockPos::new(20, -58, 14), (1, 0, 0), (0, 0, 1))] {
+        let skulls = soul_t(&server, foot, up, side);
+        for p in skulls {
+            set(&server, p, "minecraft:wither_skeleton_skull");
+        }
+        // (Set as blocks, nothing happens until one is placed by someone.)
+        let id = skulls[1];
+        server.handle.run(move |s| s.set_block_and_update(0, id, blocks::AIR)).unwrap();
+        give(&server, Slot::of(paper_data::items::id("minecraft:wither_skeleton_skull").unwrap() as i32, 1));
+        alice.move_to(id.x as f64 - 1.5, -60.0, id.z as f64 + 0.5);
+        let against = BlockPos::new(id.x - up.0, id.y - up.1, id.z - up.2);
+        let face = match up {
+            (0, -1, 0) => 0,
+            _ => 5,
+        };
+        alice.send(&play::UseItemOn { hand: paper_protocol::codec::VarInt(0), pos: against, face: paper_protocol::codec::VarInt(face), cursor_x: 0.5, cursor_y: 0.5, cursor_z: 0.5, inside_block: false, world_border_hit: false, sequence: paper_protocol::codec::VarInt(2) });
+        wait_for(&server, "minecraft:wither", foot);
+        assert_eq!(block(&server, foot), "minecraft:air");
+        server.handle.run(|s| s.worlds[0].entities.values_mut().filter(|e| e.info.name == "minecraft:wither").for_each(|e| e.removed = true)).unwrap();
+    }
+    server.stop();
+}
+
+#[test]
+fn dispensers_place_the_skulls_of_a_wither() {
+    let server = start_server(|c| c.properties.difficulty = paper_server::config::Difficulty::Easy);
+    server.handle.run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false))).unwrap();
+    let _alice = join(&server);
+    let foot = BlockPos::new(10, -60, 3);
+    let skulls = soul_t(&server, foot, (0, 1, 0), (1, 0, 0));
+    set(&server, skulls[0], "minecraft:wither_skeleton_skull");
+    set(&server, skulls[2], "minecraft:wither_skeleton_skull");
+    // A dispenser beside the middle place, facing it.
+    let dispenser = BlockPos::new(10, -58, 2);
+    let state = blocks::with_property(blocks::default_state("minecraft:dispenser").unwrap(), "facing", "south").unwrap();
+    let skull = paper_data::items::id("minecraft:wither_skeleton_skull").unwrap() as i32;
+    server
+        .handle
+        .run(move |s| {
+            s.set_block_and_update(0, dispenser, state);
+            let mut slots = s.container_items(0, dispenser);
+            slots[0] = Slot::of(skull, 2);
+            s.set_container_items(0, dispenser, &slots);
+        })
+        .unwrap();
+    set(&server, BlockPos::new(10, -57, 2), "minecraft:redstone_block");
+    wait_for(&server, "minecraft:wither", foot);
+    assert_eq!(block(&server, skulls[1]), "minecraft:air");
+    let left = server.handle.run(move |s| s.container_items(0, dispenser)[0].clone()).unwrap();
+    assert_eq!(left, Slot::of(skull, 1), "one skull used");
+    server.stop();
+}
+
+#[test]
+fn pumpkins_on_copper_make_copper_golems() {
+    let server = start_server(|_| {});
+    let _alice = join(&server);
+    for (x, copper, chest, age) in [(10, "minecraft:copper_block", "minecraft:copper_chest", 0), (14, "minecraft:exposed_copper", "minecraft:exposed_copper_chest", 1), (18, "minecraft:waxed_oxidized_copper", "minecraft:waxed_oxidized_copper_chest", 3)] {
+        let body = BlockPos::new(x, -60, 8);
+        set(&server, body, copper);
+        let pumpkin = blocks::with_property(blocks::default_state("minecraft:carved_pumpkin").unwrap(), "facing", "east").unwrap();
+        server.handle.run(move |s| s.set_block_and_update(0, BlockPos::new(x, -59, 8), pumpkin)).unwrap();
+        wait_for(&server, "minecraft:copper_golem", body);
+        assert_eq!(block(&server, body), chest);
+        assert_eq!(block(&server, BlockPos::new(x, -59, 8)), "minecraft:air");
+        let (facing, state) = server
+            .handle
+            .run(move |s| {
+                let chest = s.worlds[0].block_at(body.x, body.y, body.z).unwrap();
+                let golem = s.worlds[0].entities.values().find(|e| e.info.name == "minecraft:copper_golem" && (e.pos.x - x as f64 - 0.5).abs() < 1.5).unwrap();
+                (blocks::property(chest, "facing"), golem.mob().unwrap().variant)
+            })
+            .unwrap();
+        assert_eq!((facing, state), (Some("east"), age));
+    }
+    server.stop();
+}

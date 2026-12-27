@@ -1217,6 +1217,16 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                     m = m.optional_block_state(i, mob.carried.map(|s| s as i32));
                 }
             }
+            if let Some(&(i, serializer)) = info.data.get("DATA_WEATHER_STATE") {
+                if mob.variant != 0 || !spawning {
+                    m = m.varint_as(i, serializer as i32, mob.variant);
+                }
+            }
+            if let Some(i) = info.data_index("DATA_ID_INV") {
+                if mob.spawn_charge > 0 || !spawning {
+                    m = m.varint(i, mob.spawn_charge);
+                }
+            }
             if let Some(i) = info.data_index("DATA_CREEPY") {
                 if mob.creepy || !spawning {
                     m = m.boolean(i, mob.creepy);

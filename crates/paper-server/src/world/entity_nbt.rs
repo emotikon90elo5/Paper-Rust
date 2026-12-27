@@ -284,6 +284,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
                 c.insert("Color", Tag::Byte(mob.variant as i8));
                 c.insert("Sheared", Tag::Byte(mob.sheared as i8));
             }
+            if mob.spawn_charge > 0 {
+                c.insert("Invul", Tag::Int(mob.spawn_charge));
+            }
             if e.info.name == "minecraft:creeper" && mob.powered {
                 c.insert("powered", Tag::Byte(1));
             }
@@ -295,6 +298,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
             match e.info.name.as_str() {
                 "minecraft:rabbit" => {
                     c.insert("RabbitType", Tag::Int(mob.variant));
+                }
+                "minecraft:copper_golem" => {
+                    c.insert("weather_state", Tag::String(WEATHER_STATES[mob.variant.clamp(0, 3) as usize].to_owned()));
                 }
                 "minecraft:parrot" | "minecraft:axolotl" => {
                     c.insert("Variant", Tag::Int(mob.variant));
@@ -403,6 +409,9 @@ fn hanging_from_nbt(name: &str, c: &Compound) -> Option<super::hanging::Hanging>
     Some(h)
 }
 
+/// `WeatheringCopper.WeatherState`, as copper golems save it.
+const WEATHER_STATES: [&str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
+
 /// An entity from its saved form, with a new runtime `id`.
 /// A mob's saved variant: a key of its variant registry (its default if none is saved), a
 /// rabbit's `RabbitType`, a fox's or mooshroom's `Type`; a sheep's colour is its `Color`,
@@ -496,6 +505,7 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                 variant: saved_variant(&info.name, c),
                 sheared: c.bool("Sheared").unwrap_or(false),
                 powered: c.bool("powered").unwrap_or(false),
+                spawn_charge: c.i32("Invul").unwrap_or(0).max(0),
                 no_player_ticks: 0,
                 age,
                 in_love: c.i32("InLove").unwrap_or(0),
@@ -628,6 +638,7 @@ mod tests {
             variant: 0,
             sheared: false,
             powered: false,
+            spawn_charge: 0,
             no_player_ticks: 0,
             age: 0,
             in_love: 0,

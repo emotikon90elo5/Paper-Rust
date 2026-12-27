@@ -101,6 +101,7 @@ impl Server {
         let fireball = matches!(e.info.name.as_str(), "minecraft:small_fireball" | "minecraft:dragon_fireball" | "minecraft:fireball");
         let dragon_fireball = e.info.name == "minecraft:dragon_fireball";
         let large_fireball = e.info.name == "minecraft:fireball";
+        let wind = e.info.name == super::wind::WIND_CHARGE;
         let (from, mut vel) = (e.pos, e.vel);
         if fireball {
             // `AbstractHurtingProjectile.applyInertia`: it keeps speeding up along its way, less
@@ -114,6 +115,10 @@ impl Server {
             }
             let wet = w.block_at(from.x.floor() as i32, from.y.floor() as i32, from.z.floor() as i32).and_then(super::survival::fluid_of).is_some_and(|(f, _)| f == super::survival::Fluid::Water);
             vel = vel.add(vel.normalize().scale(0.1)).scale(if wet { 0.8 } else { 0.95 });
+        }
+        // A wind charge far above the world bursts.
+        if wind && from.y > (self.worlds[world].min_y + self.worlds[world].height + 30) as f64 {
+            return self.wind_charge_bursts(world, id, from, None);
         }
         let to = from.add(vel);
         let w = &self.worlds[world];
@@ -154,7 +159,9 @@ impl Server {
         let w = &self.worlds[world];
         if let Some((t, victim)) = target {
             let at = from.add(vel.scale(t));
-            if dragon_fireball {
+            if wind {
+                self.wind_charge_bursts(world, id, at, Some(victim));
+            } else if dragon_fireball {
                 self.dragon_fireball_hits(world, id, at, owner);
             } else if large_fireball {
                 self.large_fireball_hits(world, id, at, Some(victim));
@@ -166,7 +173,10 @@ impl Server {
             return;
         }
         if let Some((_, block)) = block_hit {
-            if dragon_fireball {
+            if wind {
+                // Just short of the block, so the burst is not inside it.
+                self.wind_charge_bursts(world, id, end.sub(vel.normalize().scale(0.25)), None);
+            } else if dragon_fireball {
                 self.dragon_fireball_hits(world, id, end, owner);
             } else if large_fireball {
                 self.large_fireball_hits(world, id, end, None);
@@ -182,7 +192,7 @@ impl Server {
         let e = self.worlds[world].entities.get_mut(&id).unwrap();
         e.pos = to;
         let drag = if in_water { 0.8 } else { 0.99 };
-        e.vel = if fireball { vel } else { Vec3::new(vel.x * drag, vel.y * drag - gravity, vel.z * drag) };
+        e.vel = if fireball || wind { vel } else { Vec3::new(vel.x * drag, vel.y * drag - gravity, vel.z * drag) };
         e.yaw = -(e.vel.x.atan2(e.vel.z).to_degrees()) as f32;
         e.pitch = -(e.vel.y.atan2(e.vel.horizontal_length()).to_degrees()) as f32;
         if let EntityKind::Thrown { left_owner, .. } = &mut e.kind {

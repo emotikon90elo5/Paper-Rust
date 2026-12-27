@@ -671,6 +671,8 @@ impl Server {
                 self.set_block_and_update(world, pos, second_state);
             }
             self.block_placed(world, target, state);
+            self.fill_placed_shulker(world, target, &stack);
+            self.try_spawn_wither(world, target);
             self.game_event(world, "minecraft:block_place", crate::world::entity::Vec3::new(target.x as f64 + 0.5, target.y as f64 + 0.5, target.z as f64 + 0.5), Some(id), Some(state));
             if super::signs::is_sign(blocks::block_of_state(state).name) {
                 self.sign_placed(id, world, target);

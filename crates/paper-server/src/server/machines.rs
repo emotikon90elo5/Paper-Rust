@@ -534,7 +534,7 @@ impl Server {
     }
 
     /// `DefaultDispenseItemBehavior`: one item flies out of the front.
-    fn drop_from(&mut self, world: usize, pos: BlockPos, facing: Face, stack: ItemStack) -> ItemStack {
+    pub(super) fn drop_from(&mut self, world: usize, pos: BlockPos, facing: Face, stack: ItemStack) -> ItemStack {
         let (dx, dy, dz) = facing.offset();
         let center = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
         let mut spawn = center.add(Vec3::new(0.7 * dx as f64, 0.7 * dy as f64, 0.7 * dz as f64));
@@ -655,12 +655,27 @@ impl Server {
                 self.dispensed(world, pos, facing, 1000);
                 Some(ItemStack::new(items::id("minecraft:bucket").unwrap_or(0) as i32, 1))
             }
-            // A carved pumpkin finishing a golem is placed (and becomes the golem's head);
-            // otherwise it is worn, as a wither skeleton skull is (building withers is not done
-            // here). Nothing to wear it makes the dispenser click.
+            // A carved pumpkin finishing a golem is placed (and becomes the golem's head), as
+            // is a wither skeleton skull on a wither's soul blocks; otherwise each is worn.
+            // Nothing to wear it makes the dispenser click.
             "minecraft:carved_pumpkin" if blocks::is_air(in_front) && super::golems::golem_at(w, front, false).is_some() => {
                 let pumpkin = blocks::default_state("minecraft:carved_pumpkin").unwrap_or(blocks::AIR);
                 self.set_block_and_update(world, front, pumpkin);
+                self.dispensed(world, pos, facing, 1000);
+                Some(stack.with_count(stack.count - 1))
+            }
+            "minecraft:wither_skeleton_skull" if blocks::is_air(in_front) && self.difficulty != crate::config::Difficulty::Peaceful && front.y >= w.min_y + 2 && super::golems::wither_at(w, front, false).is_some() => {
+                // Turned back towards the dispenser (`RotationSegment`: south 0, west 4, north
+                // 8, east 12); from above or below, south.
+                let rotation = match facing {
+                    Face::South => "8",
+                    Face::West => "12",
+                    Face::East => "4",
+                    _ => "0",
+                };
+                let skull = blocks::default_state("minecraft:wither_skeleton_skull").unwrap_or(blocks::AIR);
+                self.set_block_and_update(world, front, blocks::with_property(skull, "rotation", rotation).unwrap_or(skull));
+                self.try_spawn_wither(world, front);
                 self.dispensed(world, pos, facing, 1000);
                 Some(stack.with_count(stack.count - 1))
             }
@@ -735,6 +750,10 @@ impl Server {
                 survival::hurt_item(&mut slot, 1, false);
                 slot.0
             }
+            "minecraft:firework_rocket" => self.dispense_firework(world, pos, facing, stack),
+            "minecraft:wind_charge" => self.dispense_wind_charge(world, pos, facing, stack),
+            cart if cart.ends_with("minecart") => self.dispense_minecart(world, pos, facing, stack),
+            shulker if shulker.ends_with("shulker_box") => self.dispense_shulker_box(world, pos, facing, stack),
             // `BoatDispenseItemBehavior`: a boat on the water in front (or over water one block
             // down), facing away from the dispenser; anywhere else the item flies out.
             boat if super::boats::is_boat(boat) => {
@@ -785,7 +804,7 @@ impl Server {
 
     /// The dispenser's sound (1000 dispensed, 1001 failed, 1002 shot, 1018 fire charge) and its
     /// smoke (`playSound`, `playAnimation`).
-    fn dispensed(&mut self, world: usize, pos: BlockPos, facing: Face, sound: i32) {
+    pub(super) fn dispensed(&mut self, world: usize, pos: BlockPos, facing: Face, sound: i32) {
         self.broadcast_level_event(world, sound, pos, 0, false);
         self.broadcast_level_event(world, 2000, pos, facing.data_value(), false);
     }

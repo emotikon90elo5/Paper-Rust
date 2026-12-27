@@ -411,6 +411,10 @@ impl Server {
             }
             _ => return false,
         }
+        // A wither still charging up takes no harm (`WitherBoss.hurtServer`).
+        if matches!(&e.kind, EntityKind::Mob(m) if m.spawn_charge > 0) && !damage.is("bypasses_invulnerability") {
+            return false;
+        }
         // Endermen dodge projectiles by teleporting away, and teleport away from most harm
         // that does not come from a mob or player (`EnderMan.hurtServer`).
         if e.info.name == super::endermen::ENDERMAN {
@@ -1100,7 +1104,7 @@ impl Server {
 }
 
 /// How much of a box the explosion can see (`getSeenPercent`).
-fn seen_percent(world: &World, center: Vec3, b: &Aabb) -> f64 {
+pub(super) fn seen_percent(world: &World, center: Vec3, b: &Aabb) -> f64 {
     let size = b.max.sub(b.min);
     let step = |d: f64| 1.0 / (d * 2.0 + 1.0);
     let (sx, sy, sz) = (step(size.x), step(size.y), step(size.z));

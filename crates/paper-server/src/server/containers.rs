@@ -169,6 +169,8 @@ pub fn storage_size(state: u32) -> usize {
         Some(ContainerBlock::Hopper) => 5,
         Some(ContainerBlock::Dispenser | ContainerBlock::Crafter) => 9,
         Some(ContainerBlock::BrewingStand) => 5,
+        // Shulker boxes keep what their item held (they have no window here yet).
+        _ if blocks::block_of_state(state).name.ends_with("shulker_box") => 27,
         _ => 0,
     }
 }
