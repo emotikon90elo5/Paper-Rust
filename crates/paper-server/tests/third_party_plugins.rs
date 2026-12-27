@@ -247,6 +247,11 @@ fn worldedit_leaves_unchanged_blocks_alone() {
     server.handle.console_command("op Alice");
     alice.drain(Duration::from_millis(500));
     let (stone, sand) = (blocks::default_state("minecraft:stone").unwrap(), blocks::default_state("minecraft:sand").unwrap());
+    let deadline = Instant::now() + TIMEOUT;
+    while !server.handle.run(|s| [(50, 40), (50, 60)].iter().all(|&(x, z)| s.worlds[0].is_ready(paper_server::world::chunk::ChunkPos::of_block(x, z)))).unwrap() {
+        assert!(Instant::now() < deadline, "the chunks near the spawn");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // Every other block of the line is stone already, with sand in the air beside it, placed
     // without updates: any update makes the sand fall. WorldEdit replays an edit in its own
     // order; whichever it takes, changed blocks (whose side effects wait to go out) come
@@ -256,8 +261,8 @@ fn worldedit_leaves_unchanged_blocks_alone() {
         .run(move |s| {
             let quiet = flags::CLIENTS | flags::KNOWN_SHAPE | flags::SKIP_ON_PLACE;
             for z in (40..=60).step_by(2) {
-                s.set_block_with_flags(0, paper_protocol::codec::BlockPos::new(50, -56, z), stone, quiet);
-                s.set_block_with_flags(0, paper_protocol::codec::BlockPos::new(51, -56, z), sand, quiet);
+                assert!(s.set_block_with_flags(0, paper_protocol::codec::BlockPos::new(50, -56, z), stone, quiet));
+                assert!(s.set_block_with_flags(0, paper_protocol::codec::BlockPos::new(51, -56, z), sand, quiet));
             }
         })
         .unwrap();
