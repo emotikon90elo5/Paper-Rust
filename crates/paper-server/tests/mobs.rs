@@ -360,3 +360,201 @@ fn wolves_are_tamed_with_bones_sit_follow_and_wear_collars() {
     assert_eq!((m.tamed, m.owner, m.collar), (true, Some(uuid), 11));
     server.stop();
 }
+
+#[test]
+fn wild_wolves_hunt_their_prey_and_tamed_ones_only_skeletons() {
+    let server = server();
+    let _alice = join(&server, "Alice");
+    let wolf = spawn(&server, "minecraft:wolf", Vec3::new(4.5, -60.0, 0.5));
+    let target = |server: &paper_server::RunningServer| mob(server, wolf, |m| m.brain.target);
+    let gone = |server: &paper_server::RunningServer, id: i32| {
+        server
+            .handle
+            .run(move |s| {
+                s.worlds[0].entities.get_mut(&id).unwrap().removed = true;
+                if let Some(m) = s.worlds[0].entities.get_mut(&wolf).and_then(|e| e.mob_mut()) {
+                    m.brain.target = None;
+                    m.living.health = m.living.max_health;
+                }
+            })
+            .unwrap();
+        wait_until("it to be gone", TIMEOUT, || position(server, id).is_none());
+    };
+    // Cows and grown turtles are nothing to it.
+    let cow = spawn(&server, "minecraft:cow", Vec3::new(8.5, -60.0, 0.5));
+    let turtle = spawn(&server, "minecraft:turtle", Vec3::new(4.5, -60.0, 4.5));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(target(&server), None);
+    gone(&server, cow);
+    gone(&server, turtle);
+    // A sheep it chases down and bites.
+    let sheep = spawn(&server, "minecraft:sheep", Vec3::new(10.5, -60.0, 0.5));
+    wait_until("the wolf to go for the sheep", TIMEOUT, || target(&server) == Some(sheep));
+    wait_until("the wolf to bite", TIMEOUT, || server.handle.run(move |s| s.worlds[0].entities.get(&sheep).and_then(|e| e.mob()).is_none_or(|m| m.living.health < m.living.max_health)).unwrap());
+    if position(&server, sheep).is_some() {
+        gone(&server, sheep);
+    }
+    for prey in ["minecraft:rabbit", "minecraft:fox", "minecraft:turtle", "minecraft:skeleton"] {
+        let at = position(&server, wolf).unwrap();
+        let id = spawn(&server, prey, Vec3::new(at.x + 5.0, -60.0, at.z));
+        if prey == "minecraft:turtle" {
+            server
+                .handle
+                .run(move |s| {
+                    let m = s.worlds[0].entities.get_mut(&id).unwrap().mob_mut().unwrap();
+                    (m.baby, m.age) = (true, -24000);
+                })
+                .unwrap();
+        }
+        wait_until(prey, TIMEOUT, || target(&server) == Some(id));
+        gone(&server, id);
+    }
+    // Tamed, it leaves sheep alone but not skeletons.
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&wolf).unwrap().mob_mut().unwrap().tamed = true).unwrap();
+    let at = position(&server, wolf).unwrap();
+    let sheep = spawn(&server, "minecraft:sheep", Vec3::new(at.x + 3.0, -60.0, at.z));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(target(&server), None);
+    let skeleton = spawn(&server, "minecraft:stray", Vec3::new(at.x - 5.0, -60.0, at.z));
+    wait_until("the tamed wolf to go for the stray", TIMEOUT, || target(&server) == Some(skeleton));
+    gone(&server, sheep);
+    server.stop();
+}
+
+#[test]
+fn a_tamed_cat_rests_on_its_sleeping_owners_bed_and_brings_gifts() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let id = alice.entity_id;
+    let head = BlockPos::new(3, -60, 2);
+    let cat = spawn(&server, "minecraft:cat", Vec3::new(8.5, -60.0, 6.5));
+    let has_loot = server
+        .handle
+        .run(move |s| {
+            for (part, at) in [("head", head), ("foot", BlockPos::new(3, -60, 3))] {
+                let state = blocks::parse_state(&format!("minecraft:red_bed[part={part},facing=north]")).unwrap();
+                s.set_block_and_update(0, at, state);
+            }
+            let uuid = s.players[&id].uuid();
+            let m = s.worlds[0].entities.get_mut(&cat).unwrap().mob_mut().unwrap();
+            (m.tamed, m.owner) = (true, Some(uuid));
+            s.loot.available()
+        })
+        .unwrap();
+    let lie_down = move |server: &paper_server::RunningServer| {
+        server
+            .handle
+            .run(move |s| {
+                s.worlds[0].day_time = 18000;
+                s.teleport(id, Location { x: 3.5, y: -59.3125, z: 2.5, yaw: 0.0, pitch: 0.0 });
+                let p = s.players.get_mut(&id).unwrap();
+                (p.sleeping, p.sleep_ticks, p.metadata_dirty) = (Some(head), 0, true);
+                let e = s.worlds[0].entities.get_mut(&cat).unwrap();
+                e.pos = Vec3::new(6.5, -60.0, 5.5);
+                e.force_sync = true;
+            })
+            .unwrap();
+    };
+    let gifts = |server: &paper_server::RunningServer| {
+        server.handle.run(|s| s.worlds[0].entities.values().filter(|e| !e.removed && e.info.name == "minecraft:item").count()).unwrap()
+    };
+    alice.clear_backlog();
+    lie_down(&server);
+    // Clients see it curled up (IS_LYING 21, a boolean).
+    alice.find(TIMEOUT, |m: &play::SetEntityData| m.entity_id.0 == cat && m.metadata.0.windows(3).any(|w| w == [21, 8, 1])).expect("a lying cat");
+    assert!(mob(&server, cat, |m| m.brain.rest.is_some_and(|r| r.lying)));
+    let at = position(&server, cat).unwrap();
+    assert!((at.x - 3.5).abs() < 1.5 && (at.z - 3.5).abs() < 1.5, "on the bed: {at:?}");
+    // Getting up in the middle of the night brings nothing.
+    server.handle.run(move |s| s.players.get_mut(&id).unwrap().sleeping = None).unwrap();
+    wait_reading(&mut alice, "the cat to get up", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_none()));
+    assert_eq!(gifts(&server), 0);
+    // A night slept through brings a gift seven times in ten.
+    if has_loot {
+        for night in 0.. {
+            assert!(night < 12, "no gift in twelve nights");
+            lie_down(&server);
+            wait_reading(&mut alice, "the cat to lie down", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_some_and(|r| r.lying)));
+            wait_reading(&mut alice, "morning", TIMEOUT, || server.handle.run(move |s| s.players[&id].sleeping.is_none()).unwrap());
+            wait_reading(&mut alice, "the cat to get up", TIMEOUT, || mob(&server, cat, |m| m.brain.rest.is_none()));
+            if gifts(&server) > 0 {
+                break;
+            }
+        }
+    }
+    // Told to sit, it stays where it is.
+    server.handle.run(move |s| s.set_sitting(0, cat, true)).unwrap();
+    lie_down(&server);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(mob(&server, cat, |m| m.brain.rest.is_none()));
+    server.stop();
+}
+
+#[test]
+fn tamed_parrots_ride_on_shoulders_get_off_and_are_saved_with_the_player() {
+    let root = std::env::temp_dir().join(format!("paper-rs-parrots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.clone();
+    let server = start_server(move |c| {
+        c.root = dir;
+        c.properties.gamemode = GameMode::Survival;
+    });
+    server.handle.run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false))).unwrap();
+    let mut alice = join(&server, "Alice");
+    let mut bob = join(&server, "Bob");
+    let id = alice.entity_id;
+    let serializer = paper_data::registries::id("paper-rs:entity_data_serializer", "optional_unsigned_int").unwrap() as u8;
+    // The left shoulder's parrot (19) as variant 3, plus one.
+    let shows = move |m: &play::SetEntityData, id: i32| m.entity_id.0 == id && m.metadata.0.windows(3).any(|w| w == [19, serializer, 4]);
+    let (uuid, start) = server
+        .handle
+        .run(move |s| {
+            let p = s.players.get_mut(&id).unwrap();
+            p.on_ground = true;
+            (p.uuid(), Vec3::new(p.loc.x, p.loc.y, p.loc.z))
+        })
+        .unwrap();
+    let parrot = spawn(&server, "minecraft:parrot", Vec3::new(start.x + 8.0, start.y + 1.0, start.z));
+    let entity_uuid = server
+        .handle
+        .run(move |s| {
+            let e = s.worlds[0].entities.get_mut(&parrot).unwrap();
+            e.age = 1000;
+            let uuid_of_parrot = e.uuid;
+            let m = e.mob_mut().unwrap();
+            (m.tamed, m.owner, m.sitting, m.variant) = (true, Some(uuid), true, 3);
+            uuid_of_parrot
+        })
+        .unwrap();
+    let carried = |server: &paper_server::RunningServer, id: i32| server.handle.run(move |s| s.players[&id].shoulders.left.is_some()).unwrap();
+    let parrots = move |server: &paper_server::RunningServer| {
+        server.handle.run(move |s| s.worlds[0].entities.values().filter(|e| !e.removed && e.uuid == entity_uuid).map(|e| (e.id, e.mob().unwrap().owner)).collect::<Vec<_>>()).unwrap()
+    };
+    // Sitting, it stays away; told to stand, it flies over and gets on.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(!carried(&server, id));
+    bob.clear_backlog();
+    server.handle.run(move |s| s.set_sitting(0, parrot, false)).unwrap();
+    bob.find(TIMEOUT, |m: &play::SetEntityData| shows(m, id)).expect("Bob sees the parrot on Alice");
+    assert!(carried(&server, id));
+    assert!(parrots(&server).is_empty());
+
+    // Saved with her: still on her shoulder when she comes back.
+    drop(alice);
+    wait_until("Alice to leave", TIMEOUT, || server.handle.run(move |s| !s.players.contains_key(&id)).unwrap());
+    bob.clear_backlog();
+    alice = join(&server, "Alice");
+    let id = alice.entity_id;
+    assert!(carried(&server, id));
+    bob.find(TIMEOUT, |m: &play::SetEntityData| shows(m, id)).expect("Bob sees the parrot again");
+
+    // Hurt, she loses it: the same bird, still hers.
+    std::thread::sleep(Duration::from_millis(1500));
+    server.handle.run(move |s| s.hurt_player(id, Damage::new("minecraft:generic"), 1.0)).unwrap();
+    assert!(!carried(&server, id));
+    let back = parrots(&server);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].1, Some(uuid));
+    server.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

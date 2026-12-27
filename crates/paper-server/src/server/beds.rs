@@ -11,7 +11,7 @@ use paper_protocol::codec::{BlockPos, VarInt};
 use paper_protocol::packets::play;
 use paper_protocol::text::Component;
 
-fn facing_offset(facing: &str) -> (i32, i32) {
+pub(super) fn facing_offset(facing: &str) -> (i32, i32) {
     match facing {
         "north" => (0, -1),
         "south" => (0, 1),

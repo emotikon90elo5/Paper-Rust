@@ -91,6 +91,8 @@ pub enum SpawnReason {
     Hatched,
     /// Turned into another mob by lightning.
     Lightning,
+    /// A parrot getting off a shoulder.
+    Shoulder,
 }
 
 impl SpawnReason {
@@ -111,6 +113,7 @@ impl SpawnReason {
             SpawnReason::Built => "BUILD_IRONGOLEM",
             SpawnReason::Hatched => "EGG",
             SpawnReason::Lightning => "LIGHTNING",
+            SpawnReason::Shoulder => "SHOULDER_ENTITY",
         }
     }
 }
@@ -758,7 +761,8 @@ impl Server {
         brain.path_request = None;
         let mut rng = rand::thread_rng();
 
-        let mut found_target: Option<i32> = None;
+        // A target found this tick that plugins are still to be asked about, and why.
+        let mut found_target: Option<(i32, &str)> = None;
         // Forget targets that left, died, went creative or out of range.
         if let Some(t) = brain.target {
             let keep = match self.players.get(&t) {
@@ -801,7 +805,7 @@ impl Server {
             // (`EntityTargetLivingEntityEvent`): asked once this tick's work is done.
             if let Some((_, t)) = best {
                 if crate::plugins::events::listens(self, "EntityTargetLivingEntityEvent") || crate::plugins::events::listens(self, "EntityTargetEvent") {
-                    found_target = Some(t);
+                    found_target = Some((t, "CLOSEST_PLAYER"));
                 } else {
                     brain.target = Some(t);
                     brain.path.clear();
@@ -826,6 +830,10 @@ impl Server {
                 brain.target = Some(t);
                 brain.path.clear();
             }
+        }
+        // Wolves hunt now and then (see `wolf_prey`).
+        if info.name == "minecraft:wolf" && brain.target.is_none() && rng.gen_range(0..10) == 0 {
+            found_target = super::taming::wolf_prey(w, id, mob.tamed, follow).map(|t| (t, "CLOSEST_ENTITY"));
         }
         let target_pos = brain.target.and_then(|t| self.entity_position(world, t));
         let mut swing = false;
@@ -1123,8 +1131,8 @@ impl Server {
         if swelling_changed {
             e.metadata_dirty = true;
         }
-        if let Some(t) = found_target {
-            if crate::plugins::events::on_entity_target(self, world, id, t, "CLOSEST_PLAYER") {
+        if let Some((t, reason)) = found_target {
+            if crate::plugins::events::on_entity_target(self, world, id, t, reason) {
                 if let Some(e) = self.worlds[world].entities.get_mut(&id) {
                     if let Some(m) = e.mob_mut() {
                         m.brain.target = Some(t);

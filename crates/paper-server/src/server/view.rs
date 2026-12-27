@@ -87,7 +87,14 @@ fn player_metadata(player: &Player) -> Vec<u8> {
         .float(17, player.absorption)
         // `SLEEPING_POS_ID`
         .optional_block_pos(14, player.sleeping)
+        // `DATA_SHOULDER_PARROT_LEFT` and `_RIGHT`: the parrot's variant.
+        .optional_unsigned_int(19, shoulder_parrot(&player.shoulders.left))
+        .optional_unsigned_int(20, shoulder_parrot(&player.shoulders.right))
         .finish()
+}
+
+fn shoulder_parrot(parrot: &Option<paper_nbt::Compound>) -> Option<u32> {
+    parrot.as_ref().map(|c| c.i32("Variant").unwrap_or(0).max(0) as u32)
 }
 
 /// What `player` holds and wears.

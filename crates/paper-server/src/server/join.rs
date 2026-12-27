@@ -130,6 +130,7 @@ impl Server {
             delayed_break: None,
             crack_stage: -1,
             sleeping: None,
+            shoulders: Default::default(),
             vehicle: None,
             cooldowns: Default::default(),
             pdc: None,
@@ -154,6 +155,7 @@ impl Server {
             player.inventory = saved.inventory;
             player.ender_items = saved.ender_items;
             player.pdc = saved.pdc;
+            player.shoulders = saved.shoulders;
             player.warden = saved.warden;
             player.api = super::player::ApiState { joined_tick: player.api.joined_tick, ..saved.api };
             player.xp_level = saved.xp_level;
