@@ -146,3 +146,59 @@ fn mobs_and_items_are_saved_with_their_chunks() {
     server.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Entities as another server saved them: a vehicle with a rider, a kind this server only
+/// shows, and one it cannot read, alone and as a rider.
+#[test]
+fn saved_entities_keep_their_riders_and_what_is_not_understood() {
+    use paper_nbt::{Compound, Tag};
+    use paper_server::world::chunk::ChunkPos;
+    use paper_server::world::storage::{ChunkIo, WorldStorage};
+    let root = temp_root("foreign-entities");
+    // A first run makes the chunks.
+    let server = start_server(|c| c.root = root.clone());
+    assert_eq!(server.handle.run(|s| s.load_chunk_now(0, ChunkPos::new(0, 0))), Some(true));
+    server.stop();
+
+    let entity = |id: &str| {
+        let pos = [8.5, -60.0, 8.5].map(Tag::Double).to_vec();
+        Compound::new().with("id", Tag::String(id.into())).with("Pos", Tag::List(pos)).with("PersistenceRequired", Tag::Byte(1)).with("NoAI", Tag::Byte(1))
+    };
+    let unread = entity("mod:robot").with("Battery", Tag::Int(80));
+    let stand = entity("minecraft:armor_stand").with("ShowArms", Tag::Byte(1));
+    let horse = entity("minecraft:horse").with("Passengers", Tag::List(vec![Tag::Compound(entity("minecraft:skeleton")), Tag::Compound(unread.clone().with("Battery", Tag::Int(5)))]));
+    {
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&root.join("world"), io.clone()).unwrap();
+        storage.save_entities(ChunkPos::new(0, 0), vec![unread.clone(), stand, horse]);
+        assert!(io.flush());
+    }
+
+    for run in 0..2 {
+        let server = start_server(|c| c.root = root.clone());
+        let riding = server
+            .handle
+            .run(|s| {
+                assert!(s.load_chunk_now(0, ChunkPos::new(0, 0)));
+                let entities = &s.worlds[0].entities;
+                let find = |name: &str| entities.values().find(|e| e.info.name == name).unwrap_or_else(|| panic!("no {name}"));
+                let (horse, skeleton) = (find("minecraft:horse"), find("minecraft:skeleton"));
+                horse.passengers == [skeleton.id] && skeleton.vehicle == Some(horse.id)
+            })
+            .unwrap();
+        assert!(riding, "the skeleton rides the horse in run {run}");
+        server.stop();
+
+        let io = ChunkIo::start();
+        let storage = WorldStorage::open(&root.join("world"), io).unwrap();
+        let saved = storage.load_entities(ChunkPos::new(0, 0)).unwrap();
+        let find = |name: &str| saved.iter().filter(|e| e.string("id") == Some(name)).cloned().collect::<Vec<_>>();
+        let robots = find("mod:robot");
+        assert_eq!(robots.len(), 2, "{saved:?}");
+        assert!(robots.contains(&unread), "as it was: {robots:?}");
+        assert_eq!(find("minecraft:armor_stand")[0].bool("ShowArms"), Some(true));
+        assert_eq!(find("minecraft:horse")[0].list("Passengers").map(<[Tag]>::len), Some(1));
+        assert!(find("minecraft:skeleton").is_empty(), "saved with the horse only");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -301,6 +301,8 @@ pub struct Chunk {
     pub fresh: bool,
     /// Saved entities read with the chunk, waiting for the server to bring them to life.
     pub entity_nbt: Vec<paper_nbt::Compound>,
+    /// Saved entities that could not be read: not in the game, but saved again as they are.
+    pub unread_entities: Vec<paper_nbt::Compound>,
     /// The chunk's entity file may hold entities (so an empty list must be written to
     /// clear it when they are gone).
     pub entities_saved: bool,
@@ -378,6 +380,7 @@ impl Chunk {
             revision: 0,
             fresh: false,
             entity_nbt: Vec::new(),
+            unread_entities: Vec::new(),
             entities_saved: false,
             ticks: Default::default(),
             status: GenStatus::Full,

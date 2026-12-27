@@ -917,14 +917,14 @@ impl World {
     /// first.
     pub fn unload_unused(&mut self) -> usize {
         let before = self.chunks.len();
-        let mut unloaded: Vec<(ChunkPos, bool)> = Vec::new();
+        let mut unloaded: Vec<(ChunkPos, bool, Vec<paper_nbt::Compound>)> = Vec::new();
         for pos in self.unloadable_chunks() {
             let Some(chunk) = self.chunks.remove(&pos) else { continue };
             if let Some(storage) = &self.storage {
                 if chunk.dirty {
                     storage.save_chunk(SaveChunk { structures: structures_to_save(&self.generator, pos), ..SaveChunk::full(&chunk, self.has_skylight, self.age) });
                 }
-                unloaded.push((pos, chunk.entities_saved));
+                unloaded.push((pos, chunk.entities_saved, chunk.unread_entities));
             }
         }
         let chunks = &self.chunks;
@@ -947,9 +947,10 @@ impl World {
             }
         }
         // The entities of unloaded chunks are saved and leave memory with them.
-        for (pos, was_saved) in unloaded {
-            let ids: Vec<i32> = self.entity_chunks.remove(&pos).map(|s| s.into_iter().collect()).unwrap_or_default();
-            let saved: Vec<paper_nbt::Compound> = ids.iter().filter_map(|id| self.entities.get(id)).filter_map(|e| entity_nbt::entity_to_nbt_in(e, &self.dimension)).collect();
+        for (pos, was_saved, unread) in unloaded {
+            let ids = self.entity_chunks.remove(&pos).unwrap_or_default();
+            let mut saved = entity_nbt::entities_to_nbt(&self.entities, &ids, &self.dimension);
+            saved.extend(unread);
             if let Some(storage) = &self.storage {
                 if !saved.is_empty() || was_saved {
                     storage.save_entities(pos, saved);
@@ -1149,7 +1150,7 @@ impl World {
         // Turning them into NBT is the costly part and changes nothing, so with a pool the
         // chunks' entities are done in parallel.
         let (entities, dimension, chunks) = (&self.entities, &self.dimension, &self.chunks);
-        let to_nbt = |(pos, ids): (&ChunkPos, &FastSet<i32>)| -> (ChunkPos, Vec<paper_nbt::Compound>) { (*pos, ids.iter().filter_map(|id| entities.get(id)).filter_map(|e| entity_nbt::entity_to_nbt_in(e, dimension)).collect()) };
+        let to_nbt = |(pos, ids): (&ChunkPos, &FastSet<i32>)| -> (ChunkPos, Vec<paper_nbt::Compound>) { (*pos, entity_nbt::entities_to_nbt(entities, ids, dimension)) };
         let mut lists: FastMap<ChunkPos, Vec<paper_nbt::Compound>> = match pool {
             Some(pool) => pool.install(|| {
                 use rayon::prelude::*;
@@ -1158,7 +1159,8 @@ impl World {
             None => self.entity_chunks.iter().filter(|(pos, _)| chunks.contains_key(*pos)).map(to_nbt).collect(),
         };
         for (pos, chunk) in self.chunks.iter_mut() {
-            let list = lists.remove(pos).unwrap_or_default();
+            let mut list = lists.remove(pos).unwrap_or_default();
+            list.extend(chunk.unread_entities.iter().cloned());
             if list.is_empty() && !chunk.entities_saved {
                 continue;
             }

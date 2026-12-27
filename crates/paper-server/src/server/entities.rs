@@ -7,8 +7,10 @@ use super::Server;
 use crate::config::GameMode;
 use crate::world::chunk::ChunkPos;
 use crate::world::entity::{Aabb, Entity, EntityKind, Vec3};
+use crate::world::entity_nbt;
 use bytes::Bytes;
 use paper_data::{blocks, entity_types, items};
+use paper_nbt::Compound;
 use paper_protocol::codec::{BlockPos, RemainingBytes, VarInt};
 use paper_protocol::metadata::{flags, Metadata};
 use paper_protocol::packets::{encode_packet, play};
@@ -59,14 +61,45 @@ impl Server {
     /// Brings back the entities saved with a chunk that was just loaded.
     pub(super) fn spawn_saved_entities(&mut self, world: usize, pos: ChunkPos) {
         let Some(saved) = self.worlds.get_mut(world).and_then(|w| w.chunks.get_mut(&pos)).map(|c| std::mem::take(&mut c.entity_nbt)) else { return };
+        let mut unread = Vec::new();
         for nbt in saved {
-            let id = self.next_entity_id();
-            match crate::world::entity_nbt::entity_from_nbt(id, &nbt) {
-                Some(e) => {
-                    self.spawn_entity(world, e);
+            self.spawn_saved_entity(world, nbt, None, &mut unread);
+        }
+        if unread.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = unread.iter().map(|nbt| nbt.string("id").unwrap_or("without id")).collect();
+        log::warn!("Chunk {},{} of {} has {} saved entities that cannot be read; they are not in the game, but stay saved as they are: {}", pos.x, pos.z, self.worlds[world].name, ids.len(), ids.join(", "));
+        if let Some(chunk) = self.worlds[world].chunks.get_mut(&pos) {
+            chunk.unread_entities.append(&mut unread);
+        }
+    }
+
+    /// Brings back a saved entity and those riding it (`Passengers`). No event is called for
+    /// getting on, as in Paper. What cannot be read goes to `unread`.
+    fn spawn_saved_entity(&mut self, world: usize, nbt: Compound, vehicle: Option<i32>, unread: &mut Vec<Compound>) {
+        let id = self.next_entity_id();
+        let mut mount = Some(id);
+        match entity_nbt::entity_from_nbt_in(id, &nbt, &self.worlds[world].dimension) {
+            Some(mut e) => {
+                if let Some(v) = vehicle.and_then(|v| self.worlds[world].entities.get_mut(&v)) {
+                    v.passengers.push(id);
+                    e.vehicle = vehicle;
+                    // It sits on its vehicle from the next tick on; until then it is in its chunk.
+                    if e.chunk != v.chunk {
+                        (e.pos, e.sent_pos, e.chunk) = (v.pos, v.pos, v.chunk);
+                    }
                 }
-                None => log::debug!("Dropping a saved entity that could not be read: {:?}", nbt.string("id")),
+                self.spawn_entity(world, e);
             }
+            None if entity_nbt::was_dead(&nbt) => mount = None,
+            None => {
+                unread.push(nbt);
+                return;
+            }
+        }
+        for rider in nbt.list("Passengers").unwrap_or(&[]).iter().filter_map(|t| t.as_compound()) {
+            self.spawn_saved_entity(world, rider.clone(), mount, unread);
         }
     }
 

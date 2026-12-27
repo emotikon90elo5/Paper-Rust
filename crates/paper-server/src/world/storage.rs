@@ -612,6 +612,7 @@ impl SaveChunk {
             revision: 0,
             fresh: false,
             entity_nbt: Vec::new(),
+            unread_entities: Vec::new(),
             entities_saved: false,
             ticks: ChunkTicks::from_saved(self.ticks.clone()),
             status: self.status,

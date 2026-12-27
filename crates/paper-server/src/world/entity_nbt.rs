@@ -1,7 +1,11 @@
 //! Entities in vanilla's saved form (the `Entities` list of `entities/r.x.z.mca` chunks):
 //! `id`, `Pos`, `Motion`, `Rotation`, `UUID`, ... and the fields of each kind.
+//!
+//! This server models only part of what vanilla, Paper and plugins save. The rest is kept
+//! with the entity as it was ([`Unmodelled`]) and saved again.
 
-use super::entity::{Entity, EntityFlags, EntityKind, LivingState, Mob, MobBrain, Vec3};
+use super::entity::{Entity, EntityFlags, EntityKind, LivingState, Mob, MobBrain, Unmodelled, Vec3};
+use super::{FastMap, FastSet};
 use super::storage::{state_from_nbt, state_nbt};
 use crate::server::playerdata::{item_from_nbt, item_to_nbt};
 use paper_nbt::{Compound, Tag};
@@ -79,11 +83,100 @@ pub fn entity_to_nbt(e: &Entity) -> Option<Compound> {
 /// The saved form of an entity in the world of `dimension` (which positions it remembers,
 /// such as a villager's workstation, are in).
 pub fn entity_to_nbt_in(e: &Entity, dimension: &str) -> Option<Compound> {
-    // Thrown eyes of ender live for four seconds and are not kept.
-    // (Thrown items and potion clouds are short-lived too.)
-    if e.removed || !e.is_alive() || matches!(e.kind, EntityKind::EyeOfEnder { .. } | EntityKind::Thrown { .. } | EntityKind::Cloud { .. } | EntityKind::Fishing(_) | EntityKind::Firework(_)) {
+    if !is_saved(e) {
         return None;
     }
+    let mut c = modelled_nbt(e, dimension)?;
+    if let Some(kept) = &e.unmodelled {
+        put_back(&mut c, &kept.original, &kept.as_read);
+    }
+    Some(c)
+}
+
+/// Whether an entity is saved with its chunk.
+fn is_saved(e: &Entity) -> bool {
+    // Thrown eyes of ender live for four seconds and are not kept.
+    // (Thrown items and potion clouds are short-lived too.)
+    !e.removed && e.is_alive() && !matches!(e.kind, EntityKind::EyeOfEnder { .. } | EntityKind::Thrown { .. } | EntityKind::Cloud { .. } | EntityKind::Fishing(_) | EntityKind::Firework(_))
+}
+
+/// The saved forms of a chunk's entities. Those riding another one are saved inside it
+/// (`Passengers`), as in vanilla.
+pub fn entities_to_nbt(entities: &FastMap<i32, Entity>, ids: &FastSet<i32>, dimension: &str) -> Vec<Compound> {
+    // Not a rider that is elsewhere (about to follow its vehicle), or whose vehicle is not saved.
+    let rides = |e: &Entity| e.vehicle.and_then(|v| entities.get(&v)).is_some_and(|v| v.chunk == e.chunk && v.passengers.contains(&e.id) && is_saved(v));
+    fn with_riders(entities: &FastMap<i32, Entity>, rides: &dyn Fn(&Entity) -> bool, e: &Entity, dimension: &str) -> Option<Compound> {
+        let mut c = entity_to_nbt_in(e, dimension)?;
+        let riders: Vec<Tag> = e
+            .passengers
+            .iter()
+            .filter_map(|id| entities.get(id))
+            .filter(|p| p.vehicle == Some(e.id) && rides(p))
+            .filter_map(|p| with_riders(entities, rides, p, dimension).map(Tag::Compound))
+            .collect();
+        if !riders.is_empty() {
+            c.insert("Passengers", Tag::List(riders));
+        }
+        Some(c)
+    }
+    ids.iter().filter_map(|id| entities.get(id)).filter(|e| !rides(e)).filter_map(|e| with_riders(entities, &rides, e, dimension)).collect()
+}
+
+/// What of `nbt`, which `e` was just read from, is lost or changed when `e` is saved.
+fn unmodelled(e: &Entity, nbt: &Compound, dimension: &str) -> Option<Box<Unmodelled>> {
+    let read = modelled_nbt(e, dimension)?;
+    let mut kept = Unmodelled::default();
+    // Riders are entities of their own.
+    for (key, value) in nbt.iter().filter(|(key, value)| *key != "Passengers" && read.get(key) != Some(value)) {
+        kept.original.insert(key.clone(), value.clone());
+        if let Some(as_read) = read.get(key) {
+            kept.as_read.insert(key.clone(), as_read.clone());
+        }
+    }
+    (!kept.original.is_empty()).then(|| Box::new(kept))
+}
+
+/// Compounds whose entries are independent of each other: a change of one leaves the others
+/// as they were.
+const MERGED: [&str; 3] = ["equipment", "Brain", "memories"];
+
+/// Puts what an entity was loaded with back into its saved form `now`: the values that are
+/// not modelled, and those that are but did not change since (`as_read`).
+fn put_back(now: &mut Compound, original: &Compound, as_read: &Compound) {
+    for (key, value) in original.iter() {
+        let read = as_read.get(key);
+        match now.get_mut(key) {
+            None if read.is_none() => {
+                now.insert(key.clone(), value.clone());
+            }
+            // Modelled, and gone since.
+            None => {}
+            Some(n) if Some(&*n) == read => *n = value.clone(),
+            Some(n) => match (n, value, read) {
+                (Tag::Compound(n), Tag::Compound(value), Some(Tag::Compound(read))) if MERGED.contains(&key.as_str()) => put_back(n, value, read),
+                (Tag::List(n), Tag::List(value), Some(Tag::List(read))) if key == "Items" => put_back_items(n, value, read),
+                _ => {}
+            },
+        }
+    }
+}
+
+/// [`put_back`] for a list of items by `Slot`.
+fn put_back_items(now: &mut Vec<Tag>, original: &[Tag], as_read: &[Tag]) {
+    let slot = |t: &Tag| t.as_compound().and_then(|c| c.i32("Slot"));
+    for item in original {
+        let read = as_read.iter().find(|t| slot(t) == slot(item));
+        match now.iter_mut().find(|t| slot(t) == slot(item)) {
+            None if read.is_none() => now.push(item.clone()),
+            None => {}
+            Some(n) if Some(&*n) == read => *n = item.clone(),
+            Some(_) => {}
+        }
+    }
+}
+
+/// The part of an entity's saved form that this server models.
+fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
     let mut c = Compound::new()
         .with("id", Tag::String(e.info.name.clone()))
         .with("Pos", doubles(e.pos))
@@ -329,7 +422,17 @@ fn saved_variant(name: &str, c: &Compound) -> i32 {
     .unwrap_or(0)
 }
 
+/// Whether [`entity_from_nbt`] answers `None` because the entity was dying when it was saved.
+pub fn was_dead(c: &Compound) -> bool {
+    c.string("id").and_then(paper_data::entity_types::by_name).is_some_and(|info| info.mob) && vec3(c.list("Pos")).is_some() && c.f64("Health").is_some_and(|h| h <= 0.0)
+}
+
 pub fn entity_from_nbt(id: i32, c: &Compound) -> Option<Entity> {
+    entity_from_nbt_in(id, c, "minecraft:overworld")
+}
+
+/// An entity from its saved form in the world of `dimension`.
+pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Entity> {
     let info = paper_data::entity_types::by_name(c.string("id")?)?;
     let pos = vec3(c.list("Pos"))?;
     let kind = match info.name.as_str() {
@@ -475,6 +578,7 @@ pub fn entity_from_nbt(id: i32, c: &Compound) -> Option<Entity> {
     if let EntityKind::Hanging(h) = &mut e.kind {
         h.check = id.rem_euclid(super::hanging::CHECK_INTERVAL);
     }
+    e.unmodelled = unmodelled(&e, c, dimension);
     Some(e)
 }
 
@@ -576,5 +680,117 @@ mod tests {
         let plain = paper_data::entity_types::by_name("minecraft:oak_boat").unwrap();
         let back = entity_from_nbt(8, &entity_to_nbt(&Entity::new(7, plain, Vec3::new(0.0, 0.0, 0.0), crate::server::boats::boat_kind("minecraft:oak_boat"))).unwrap()).unwrap();
         assert!(matches!(back.kind, EntityKind::Boat { chest: None, .. }), "a plain boat has no chest");
+    }
+
+    fn spawned(nbt: Compound) -> (Entity, Compound) {
+        let mut nbt = nbt;
+        nbt.insert("Pos", doubles(Vec3::new(1.5, 70.0, 2.5)));
+        nbt.insert("UUID", uuid_tag(Uuid::from_u128(77)));
+        (entity_from_nbt_in(1, &nbt, "minecraft:the_nether").expect("a readable entity"), nbt)
+    }
+
+    fn save(e: &Entity) -> Compound {
+        entity_to_nbt_in(e, "minecraft:the_nether").unwrap()
+    }
+
+    /// `saved` has everything `original` has.
+    fn assert_kept(saved: &Compound, original: &Compound) {
+        for (key, value) in original.iter() {
+            assert_eq!(saved.get(key), Some(value), "{key}");
+        }
+    }
+
+    #[test]
+    fn data_that_is_not_modelled_survives() {
+        // A type this server only shows.
+        let (mut stand, nbt) = spawned(
+            Compound::new()
+                .with("id", Tag::String("minecraft:armor_stand".into()))
+                .with("ShowArms", Tag::Byte(1))
+                .with("Glowing", Tag::Byte(0))
+                .with("Pose", Tag::Compound(Compound::new().with("Head", Tag::List(vec![Tag::Float(10.0), Tag::Float(0.0), Tag::Float(0.0)]))))
+                .with("equipment", Tag::Compound(Compound::new().with("head", Tag::Compound(Compound::new().with("id", Tag::String("minecraft:diamond_helmet".into())).with("count", Tag::Int(1)))))),
+        );
+        assert_kept(&save(&stand), &nbt);
+        // Through another load and save as well, with changes on top.
+        stand = entity_from_nbt_in(2, &save(&stand), "minecraft:the_nether").unwrap();
+        stand.flags.glowing = true;
+        stand.pos.y = 71.0;
+        let saved = save(&stand);
+        assert_eq!((saved.bool("Glowing"), saved.list("Pos").unwrap()[1].as_f64()), (Some(true), Some(71.0)));
+        for key in ["ShowArms", "Pose", "equipment"] {
+            assert_eq!(saved.get(key), nbt.get(key), "{key}");
+        }
+
+        // A mob: what is modelled in part stays whole until it changes.
+        let item = |id: &str| Compound::new().with("id", Tag::String(id.into())).with("count", Tag::Int(1));
+        let sword = item("minecraft:diamond_sword").with("components", Tag::Compound(Compound::new().with("minecraft:damage", Tag::Int(5))));
+        let memory = |v: i32| Tag::Compound(Compound::new().with("value", Tag::Int(v)));
+        let (mut villager, nbt) = spawned(
+            Compound::new()
+                .with("id", Tag::String("minecraft:villager".into()))
+                .with("Health", Tag::Float(20.0))
+                .with("NoGravity", Tag::Byte(1))
+                .with("CustomName", Tag::String("{\"text\":\"Bob\"}".into()))
+                .with("Paper.Origin", doubles(Vec3::new(9.0, 9.0, 9.0)))
+                .with("equipment", Tag::Compound(Compound::new().with("mainhand", Tag::Compound(sword.clone())).with("offhand", Tag::Compound(item("mod:lamp")))))
+                .with("Brain", Tag::Compound(Compound::new().with("memories", Tag::Compound(Compound::new().with("minecraft:home", memory(1)).with("minecraft:job_site", memory(2)))))),
+        );
+        assert_kept(&save(&villager), &nbt);
+        villager.no_gravity = false;
+        villager.custom_name = None;
+        let mob = villager.mob_mut().unwrap();
+        mob.living.health = 7.0;
+        mob.equipment[4] = Slot::of(paper_data::items::id("minecraft:iron_chestplate").unwrap() as i32, 1);
+        mob.merchant.as_mut().unwrap().job_site = Some(paper_protocol::codec::BlockPos::new(1, 2, 3));
+        let saved = save(&villager);
+        assert_eq!(saved.f64("Health"), Some(7.0));
+        assert!(saved.get("NoGravity").is_none() && saved.get("CustomName").is_none(), "taken away since");
+        assert_eq!(saved.get("Paper.Origin"), nbt.get("Paper.Origin"));
+        let equipment = saved.compound("equipment").unwrap();
+        assert_eq!((equipment.compound("mainhand"), equipment.compound("offhand")), (Some(&sword), Some(&item("mod:lamp"))));
+        assert!(equipment.compound("chest").is_some());
+        let memories = saved.compound("Brain").unwrap().compound("memories").unwrap();
+        assert_eq!(memories.get("minecraft:home"), Some(&memory(1)));
+        assert_ne!(memories.get("minecraft:job_site"), Some(&memory(2)), "a new workstation");
+    }
+
+    #[test]
+    fn chest_items_that_are_not_modelled_survive() {
+        let item = |slot: i8, id: &str| Compound::new().with("id", Tag::String(id.into())).with("count", Tag::Int(1)).with("components", Tag::Compound(Compound::new())).with("Slot", Tag::Byte(slot));
+        let all = vec![item(0, "minecraft:stick"), item(1, "mod:gear"), item(2, "minecraft:stone")];
+        let (mut boat, nbt) = spawned(Compound::new().with("id", Tag::String("minecraft:oak_chest_boat".into())).with("Items", Tag::List(all.iter().cloned().map(Tag::Compound).collect())));
+        assert_kept(&save(&boat), &nbt);
+        boat.chest_mut().unwrap().items[2] = Slot::EMPTY;
+        let saved = save(&boat);
+        let left = saved.list("Items").unwrap();
+        assert_eq!(left.len(), 2);
+        assert!(all[..2].iter().all(|i| left.contains(&Tag::Compound(i.clone()))), "{left:?}");
+    }
+
+    #[test]
+    fn riders_are_saved_inside_their_vehicles() {
+        let make = |id: i32, name: &str, x: f64| {
+            let nbt = Compound::new().with("id", Tag::String(name.into())).with("Pos", doubles(Vec3::new(x, 70.0, 0.5)));
+            entity_from_nbt(id, &nbt).unwrap()
+        };
+        let mut entities: FastMap<i32, Entity> = [make(1, "minecraft:horse", 0.5), make(2, "minecraft:skeleton", 0.5), make(3, "minecraft:chicken", 0.5), make(4, "minecraft:cow", 0.5)].into_iter().map(|e| (e.id, e)).collect();
+        for (rider, vehicle) in [(2, 1), (3, 2)] {
+            entities.get_mut(&rider).unwrap().vehicle = Some(vehicle);
+            entities.get_mut(&vehicle).unwrap().passengers.push(rider);
+        }
+        let ids: FastSet<i32> = [1, 2, 3, 4].into_iter().collect();
+        let name = |c: &Compound| c.string("id").unwrap().to_owned();
+        let rider = |c: &Compound| c.list("Passengers").map(|p| p[0].as_compound().unwrap().clone());
+        let saved = entities_to_nbt(&entities, &ids, "minecraft:overworld");
+        assert_eq!(saved.len(), 2, "the cow, and the horse with its riders");
+        let horse = saved.iter().find(|c| name(c) == "minecraft:horse").unwrap();
+        let skeleton = rider(horse).unwrap();
+        assert_eq!((name(&skeleton), name(&rider(&skeleton).unwrap())), ("minecraft:skeleton".into(), "minecraft:chicken".into()));
+        // Riders of what is not saved are, each on its own.
+        entities.get_mut(&1).unwrap().removed = true;
+        let mut names: Vec<String> = entities_to_nbt(&entities, &ids, "minecraft:overworld").iter().map(name).collect();
+        names.sort();
+        assert_eq!(names, ["minecraft:cow", "minecraft:skeleton"]);
     }
 }

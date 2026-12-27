@@ -598,6 +598,17 @@ pub struct EntityFlags {
     pub visual_only: bool,
 }
 
+/// What the saved form of an entity held beyond this server's own fields: whatever they do
+/// not cover, or cover only in part. It is saved again with the entity, except for what
+/// changed since (see `entity_nbt`).
+#[derive(Clone, Debug, Default)]
+pub struct Unmodelled {
+    /// The saved values that differ from `as_read`.
+    pub original: paper_nbt::Compound,
+    /// The same values as the entity was saved right after it was loaded.
+    pub as_read: paper_nbt::Compound,
+}
+
 /// An entity in a world.
 #[derive(Clone, Debug)]
 pub struct Entity {
@@ -635,6 +646,7 @@ pub struct Entity {
     pub passengers: Vec<i32>,
     /// Plugins' persistent data (Bukkit's `BukkitValues`).
     pub pdc: Option<paper_nbt::Compound>,
+    pub unmodelled: Option<Box<Unmodelled>>,
     /// What it rides.
     pub vehicle: Option<i32>,
     pub flags: EntityFlags,
@@ -673,6 +685,7 @@ impl Entity {
             force_sync: false,
             passengers: Vec::new(),
             pdc: None,
+            unmodelled: None,
             vehicle: None,
             flags: EntityFlags::default(),
         }
