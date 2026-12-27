@@ -307,6 +307,7 @@ impl Server {
             }
             self.set_on_fire(world, id, 8 * 20, crate::plugins::events::Combuster::Entity(bolt));
             self.hurt_entity(world, id, Damage::new("minecraft:lightning_bolt"), 5.0);
+            self.copper_golem_struck(world, id);
             // A creeper is charged (`Creeper.thunderHit`), unless plugins stop it
             // (`CreeperPowerEvent`).
             let uncharged = self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == "minecraft:creeper" && e.mob().is_some_and(|m| !m.powered && !m.living.is_dead()));

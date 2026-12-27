@@ -111,7 +111,10 @@ impl Server {
     pub(super) fn tick_thrown(&mut self, world: usize, id: i32) {
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let EntityKind::Thrown { owner, gravity, left_owner, .. } = e.kind else { return };
-        let fireball = matches!(e.info.name.as_str(), "minecraft:small_fireball" | "minecraft:dragon_fireball" | "minecraft:fireball");
+        let fireball = matches!(e.info.name.as_str(), "minecraft:small_fireball" | "minecraft:dragon_fireball" | "minecraft:fireball" | "minecraft:wither_skull");
+        let skull = e.info.name == super::wither::SKULL;
+        // (A blue skull is slower.)
+        let inertia = if e.flags.dangerous { 0.73 } else { 0.95 };
         let dragon_fireball = e.info.name == "minecraft:dragon_fireball";
         let large_fireball = e.info.name == "minecraft:fireball";
         let wind = e.info.name == super::wind::WIND_CHARGE;
@@ -127,7 +130,7 @@ impl Server {
                 return;
             }
             let wet = w.block_at(from.x.floor() as i32, from.y.floor() as i32, from.z.floor() as i32).and_then(super::survival::fluid_of).is_some_and(|(f, _)| f == super::survival::Fluid::Water);
-            vel = vel.add(vel.normalize().scale(0.1)).scale(if wet { 0.8 } else { 0.95 });
+            vel = vel.add(vel.normalize().scale(0.1)).scale(if wet { 0.8 } else { inertia });
         }
         // A wind charge far above the world bursts.
         if wind && from.y > (self.worlds[world].min_y + self.worlds[world].height + 30) as f64 {
@@ -159,7 +162,7 @@ impl Server {
             }
         }
         for cand in w.entities_in(&swept) {
-            if cand == id || Some(cand) == owner && (!left_owner || dragon_fireball) {
+            if cand == id || Some(cand) == owner && (!left_owner || dragon_fireball || skull) {
                 continue;
             }
             if let Some(c) = w.entities.get(&cand).filter(|c| c.mob().is_some_and(|m| !m.living.is_dead())) {
@@ -176,6 +179,8 @@ impl Server {
                 self.wind_charge_bursts(world, id, at, Some(victim));
             } else if dragon_fireball {
                 self.dragon_fireball_hits(world, id, at, owner);
+            } else if skull {
+                self.wither_skull_hits(world, id, at, Some(victim));
             } else if large_fireball {
                 self.large_fireball_hits(world, id, at, Some(victim));
             } else if fireball {
@@ -191,6 +196,8 @@ impl Server {
                 self.wind_charge_bursts(world, id, end.sub(vel.normalize().scale(0.25)), None);
             } else if dragon_fireball {
                 self.dragon_fireball_hits(world, id, end, owner);
+            } else if skull {
+                self.wither_skull_hits(world, id, end, None);
             } else if large_fireball {
                 self.large_fireball_hits(world, id, end, None);
             } else if fireball {

@@ -53,7 +53,7 @@ pub fn behavior(name: &str, category: &str) -> Behavior {
         "minecraft:skeleton" | "minecraft:stray" | "minecraft:bogged" | "minecraft:pillager" => Behavior::Archer,
         "minecraft:creeper" => Behavior::Creeper,
         "minecraft:enderman" | "minecraft:zombified_piglin" | "minecraft:wolf" | "minecraft:piglin" | "minecraft:iron_golem" | "minecraft:llama" | "minecraft:polar_bear" | "minecraft:panda" | "minecraft:bee" | "minecraft:goat" => Behavior::Neutral,
-        "minecraft:bat" | "minecraft:ghast" | "minecraft:phantom" | "minecraft:parrot" | "minecraft:allay" | "minecraft:vex" | "minecraft:blaze" => Behavior::Flyer,
+        "minecraft:bat" | "minecraft:wither" | "minecraft:ghast" | "minecraft:phantom" | "minecraft:parrot" | "minecraft:allay" | "minecraft:vex" | "minecraft:blaze" => Behavior::Flyer,
         "minecraft:armor_stand" | "minecraft:mannequin" | "minecraft:shulker" => Behavior::Still,
         "minecraft:snow_golem" => Behavior::Snowman,
         _ => match category {
@@ -513,6 +513,8 @@ impl Server {
             strength: 3,
             dragon: (name == super::dragon::DRAGON).then(|| Box::new(super::dragon::DragonBrain::new(super::dragon::Phase::HoldingPattern))),
             warden: super::warden::brain_of(&name),
+            wither: super::wither::brain_of(&name),
+            copper: super::copper_golem::brain_of(&name),
         };
         // Equipment and variants picked when spawning (`finalizeSpawn`).
         match name.as_str() {
@@ -578,6 +580,12 @@ impl Server {
         if self.mob_environment(world, id) {
             return;
         }
+        if self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == super::copper_golem::COPPER_GOLEM) && self.copper_golem_weathers(world, id) {
+            return;
+        }
+        if self.worlds[world].entities.get(&id).is_some_and(|e| e.info.name == super::wither::WITHER) {
+            self.keep_wither_bar(world, id);
+        }
         if self.worlds[world].entities.get(&id).and_then(|e| e.mob()).is_some_and(|m| m.spawn_charge > 0) {
             self.charge_wither(world, id);
             return;
@@ -614,6 +622,10 @@ impl Server {
                 m.brain.path.clear();
                 m.brain.path_request = None;
             }
+        } else if name == super::wither::WITHER {
+            self.tick_wither(world, id);
+        } else if name == super::copper_golem::COPPER_GOLEM {
+            self.tick_copper_golem(world, id);
         } else {
             self.mob_ai(world, id);
         }
@@ -1725,6 +1737,11 @@ impl Server {
             let info = e.info;
             let pos = e.pos;
             let Some(mob) = e.mob_mut() else { continue };
+            // A wither is never left behind, and goes in peaceful (`WitherBoss.checkDespawn`).
+            if info.name == super::wither::WITHER {
+                e.removed |= peaceful;
+                continue;
+            }
             if mob.persistent || info.category == "CREATURE" || info.category == "MISC" {
                 continue;
             }
@@ -1947,7 +1964,7 @@ pub(super) fn travel(w: &World, e: &mut Entity) -> Moved {
             break;
         }
         // Swimmers and fliers drift towards where they look.
-        if matches!(kind, Behavior::Swimmer | Behavior::Flyer) {
+        if matches!(kind, Behavior::Swimmer | Behavior::Flyer) && info.name != super::wither::WITHER {
             if let Some(at) = mob.brain.look_at {
                 let d = at.sub(e.pos);
                 if d.length_squared() > 1.0 {

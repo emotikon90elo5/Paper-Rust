@@ -385,6 +385,7 @@ impl Server {
             self.remove_dead_entities(world);
             part(self, "entities/items");
             self.track_entities(world);
+            self.update_wither_bars(world);
             part(self, "entities/tracking");
         }
     }
@@ -1179,7 +1180,19 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
                 }
             }
         }
+        EntityKind::Thrown { .. } if e.flags.dangerous => {
+            if let Some(i) = info.data_index("DATA_DANGEROUS") {
+                m = m.boolean(i, true);
+            }
+        }
         EntityKind::Mob(mob) => {
+            if let Some(w) = &mob.wither {
+                for (name, target) in ["DATA_TARGET_A", "DATA_TARGET_B", "DATA_TARGET_C"].into_iter().zip(w.targets) {
+                    if let Some(i) = info.data_index(name).filter(|_| target != 0 || !spawning) {
+                        m = m.varint(i, target);
+                    }
+                }
+            }
             if let Some(w) = &mob.warden {
                 m = super::warden::metadata(m, info, w, spawning);
             }
@@ -1279,6 +1292,11 @@ pub fn entity_metadata(e: &Entity, spawning: bool) -> Vec<u8> {
             if let Some(i) = info.data_index("DATA_CARRY_STATE") {
                 if mob.carried.is_some() || !spawning {
                     m = m.optional_block_state(i, mob.carried.map(|s| s as i32));
+                }
+            }
+            if let (Some(&(i, serializer)), Some(state)) = (info.data.get("COPPER_GOLEM_STATE"), super::copper_golem::state_of(e)) {
+                if state != 0 || !spawning {
+                    m = m.varint_as(i, serializer as i32, state);
                 }
             }
             if let Some(&(i, serializer)) = info.data.get("DATA_WEATHER_STATE") {

@@ -341,6 +341,8 @@ pub fn block_entity_type(block: &str) -> Option<String> {
         "skull"
     } else if path.ends_with("_shelf") {
         "shelf"
+    } else if path.ends_with("copper_chest") {
+        "chest"
     } else if path.ends_with("copper_golem_statue") {
         "copper_golem_statue"
     } else {

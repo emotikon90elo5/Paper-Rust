@@ -288,6 +288,9 @@ impl Server {
         if !name_tag && self.ride_interact(id, world, target, hand, held.as_ref()) {
             return;
         }
+        if !name_tag && name == super::copper_golem::COPPER_GOLEM && self.copper_golem_interact(id, world, target, hand) {
+            return;
+        }
         let Some(stack) = held else { return };
         let item = item_name(&stack);
         // A water bucket scoops up fish, axolotls and tadpoles.

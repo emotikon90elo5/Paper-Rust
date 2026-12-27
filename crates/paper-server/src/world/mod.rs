@@ -130,6 +130,8 @@ pub struct World {
     pub sculk_active: std::collections::BTreeSet<(i32, i32, i32)>,
     /// The wardens that have had a turn, which hear vibrations (`server::warden`).
     pub wardens: std::collections::BTreeSet<i32>,
+    /// The boss bars of the withers that have had a turn (`server::wither`).
+    pub wither_bars: std::collections::BTreeMap<i32, crate::server::wither::WitherBar>,
     /// Network id of the world's clock in `minecraft:world_clock`, if it has one.
     pub clock: Option<i32>,
     /// Size of the synchronised biome registry.
@@ -376,6 +378,7 @@ impl World {
             dragon_fight: None,
             sculk_active: Default::default(),
             wardens: Default::default(),
+            wither_bars: Default::default(),
             weather: Weather::default(),
             border: Border::default(),
             forced: HashSet::new(),
