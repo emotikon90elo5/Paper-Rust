@@ -285,16 +285,47 @@ impl Server {
         }
     }
 
-    /// The nearest player it could be angry at that it can notice (`NEAREST_ATTACKABLE`).
+    /// Whom it can notice (`WardenEntitySensor`, `NEAREST_ATTACKABLE`): the nearest player
+    /// it could be angry at, else the nearest other living thing.
     fn warden_notices(&self, world: usize, id: i32, pos: Vec3) -> Option<(i32, Vec3)> {
-        self.players
+        let near = |at: Vec3| at.distance_squared(pos) < SNIFF_NOTICE * SNIFF_NOTICE;
+        let nearest = |a: &(i32, Vec3), b: &(i32, Vec3)| a.1.distance_squared(pos).total_cmp(&b.1.distance_squared(pos));
+        let player = self
+            .players
             .values()
             .map(|p| (p.entity_id, Vec3::new(p.loc.x, p.loc.y, p.loc.z)))
-            .filter(|(p, at)| at.distance_squared(pos) < SNIFF_NOTICE * SNIFF_NOTICE && self.warden_can_target(world, id, *p))
-            .min_by(|a, b| a.1.distance_squared(pos).total_cmp(&b.1.distance_squared(pos)))
+            .filter(|(p, at)| near(*at) && self.warden_can_target(world, id, *p))
+            .min_by(nearest);
+        player.or_else(|| {
+            let reach = Vec3::new(SNIFF_NOTICE, SNIFF_NOTICE, SNIFF_NOTICE);
+            let w = &self.worlds[world];
+            w.entities_in(&Aabb::new(pos.sub(reach), pos.add(reach)))
+                .into_iter()
+                .filter_map(|o| w.entities.get(&o).map(|e| (o, e.pos)))
+                .filter(|(o, at)| near(*at) && self.warden_can_target(world, id, *o))
+                .min_by(nearest)
+        })
     }
 
-    /// `TryToSniff`: now and then, with a player about and nothing else to go by.
+    /// Sets it on someone (`Warden.setAttackTarget`), unless plugins say not
+    /// (`EntityTargetEvent`, `EntityTargetLivingEntityEvent`).
+    fn warden_attack(&mut self, world: usize, id: i32, target: i32) {
+        let reason = if self.players.contains_key(&target) { "CLOSEST_PLAYER" } else { "CLOSEST_ENTITY" };
+        if !crate::plugins::events::on_entity_target(self, world, id, target, reason) {
+            return;
+        }
+        // (A plugin may have done away with either meanwhile.)
+        if !self.warden_can_target(world, id, target) {
+            return;
+        }
+        let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
+        if let Some(w) = e.mob_mut().and_then(|m| m.warden.as_deref_mut()) {
+            w.attack(target);
+            e.metadata_dirty = true;
+        }
+    }
+
+    /// `TryToSniff`: now and then, with someone about and nothing else to go by.
     fn warden_try_sniff(&mut self, world: usize, id: i32) {
         let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let ready = |w: &WardenBrain| w.activity == Activity::Idle && w.sniff_cooldown == 0 && w.disturbance.is_none() && w.attack_target.is_none();
@@ -313,10 +344,10 @@ impl Server {
     /// The end of a sniff (`Sniffing.stop`): it smells out whoever is nearest.
     fn warden_sniffed(&mut self, world: usize, id: i32) {
         let Some(pos) = self.worlds[world].entities.get(&id).map(|e| e.pos) else { return };
-        let Some((player, at)) = self.warden_notices(world, id, pos) else { return };
+        let Some((found, at)) = self.warden_notices(world, id, pos) else { return };
         let (dx, dz) = (at.x - pos.x, at.z - pos.z);
         if dx * dx + dz * dz < SNIFF_REACH.0 * SNIFF_REACH.0 && (at.y - pos.y).abs() < SNIFF_REACH.1 {
-            self.warden_anger_at(world, id, player, DEFAULT_ANGER, true);
+            self.warden_anger_at(world, id, found, DEFAULT_ANGER, true);
         }
         if self.warden_mut(world, id).is_some_and(|w| w.disturbance.is_none()) {
             self.warden_disturbed(world, id, at);
@@ -352,6 +383,7 @@ impl Server {
         let mut sound = None;
         let mut gone = false;
         let mut sniffed = false;
+        let mut roared_at = None;
         w.sniff_cooldown = (w.sniff_cooldown - 1).max(0);
         // Where it heard something is forgotten once there, or after a while.
         if let Some((at, ticks)) = w.disturbance {
@@ -371,9 +403,7 @@ impl Server {
                 gone = w.activity == Activity::Digging;
                 sniffed = w.activity == Activity::Sniffing;
                 if w.activity == Activity::Roaring {
-                    if let Some(t) = w.roar_target.take() {
-                        w.attack(t);
-                    }
+                    roared_at = w.roar_target.take();
                 }
                 w.start(Activity::Idle, 0);
                 changed = true;
@@ -405,6 +435,9 @@ impl Server {
         }
         if sniffed {
             self.warden_sniffed(world, id);
+        }
+        if let Some(t) = roared_at {
+            self.warden_attack(world, id, t);
         }
         holds || gone
     }
@@ -628,11 +661,11 @@ impl Server {
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
         let Some(w) = e.mob_mut().and_then(|m| m.warden.as_deref_mut()) else { return };
         if w.attack_target.is_none() && near {
-            w.attack(attacker);
             if matches!(w.activity, Activity::Roaring | Activity::Sniffing) {
                 w.start(Activity::Idle, 0);
+                e.metadata_dirty = true;
             }
-            e.metadata_dirty = true;
+            self.warden_attack(world, id, attacker);
         }
     }
 

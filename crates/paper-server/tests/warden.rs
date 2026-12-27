@@ -281,3 +281,41 @@ fn the_warden_booms_at_what_it_cannot_reach() {
     assert_eq!(health(&server, player), 10.0);
     server.stop();
 }
+
+#[test]
+fn the_warden_sniffs_out_mobs_and_its_blows_disable_shields() {
+    let server = server();
+    let mut alice = join(&server, "Alice");
+    let player = alice.entity_id;
+    server.handle.run(move |s| s.players.get_mut(&player).unwrap().game_mode = GameMode::Creative).unwrap();
+    move_player(&server, player, 0.5, 40.5);
+    let id = spawn(&server, WARDEN, Vec3::new(0.5, -60.0, 0.5));
+    hold_still(&server, id);
+    // No player it may be angry at: a cow is what it smells out.
+    let cow = spawn(&server, "minecraft:cow", Vec3::new(4.5, -60.0, 0.5));
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&cow).unwrap().flags.no_ai = true).unwrap();
+    wait_reading(&mut alice, "it to sniff the cow out", Duration::from_secs(30), || anger(&server, id) > 0);
+    server.handle.run(move |s| s.worlds[0].entities.get_mut(&cow).unwrap().removed = true).unwrap();
+
+    // A raised shield takes the blow, and is then lowered and cooling down.
+    server
+        .handle
+        .run(move |s| {
+            let p = s.players.get_mut(&player).unwrap();
+            p.game_mode = GameMode::Survival;
+            p.inventory[45] = Slot::of(items::id("minecraft:shield").unwrap() as i32, 1);
+            p.using_item = Some((1, 72000 - 100));
+            (p.loc.x, p.loc.z, p.loc.yaw) = (0.5, 2.0, 180.0);
+        })
+        .unwrap();
+    let blocked = server
+        .handle
+        .run(move |s| {
+            let damage = Damage { kind: "minecraft:mob_attack", attacker: Some(id), direct: Some(id), position: Some(Vec3::new(0.5, -60.0, 0.5)) };
+            s.hurt_entity(0, player, damage, 30.0);
+            (s.players[&player].health, s.players[&player].using_item.is_some(), s.players[&player].cooldowns.contains_key("minecraft:shield"))
+        })
+        .unwrap();
+    assert_eq!(blocked, (20.0, false, true));
+    server.stop();
+}

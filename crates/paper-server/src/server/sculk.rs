@@ -83,8 +83,7 @@ impl WardenTracker {
 }
 
 /// `VibrationSystem.getGameEventFrequency`: what a calibrated sensor can be tuned to and
-/// what a sensor gives comparators. `bounce` is newer than the rest and not in the data; it is
-/// taken to land like `hit_ground`.
+/// what a sensor gives comparators.
 pub fn frequency(event: &str) -> i32 {
     match event.strip_prefix("minecraft:").unwrap_or(event) {
         "step" | "swim" | "flap" => 1,

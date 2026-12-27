@@ -1,7 +1,7 @@
 //! Shields (vanilla's `blocks_attacks` component, with the shield's values): raised for a
 //! quarter second, a shield takes all of a hit from the front, unless the damage bypasses
-//! shields; it plays its sound and wears by the damage when that is at least 3. An axe that
-//! hits it disables it for five seconds, unless plugins say not (`PlayerShieldDisableEvent`).
+//! shields; it plays its sound and wears by the damage when that is at least 3. An axe or a
+//! warden that hits it disables it for five seconds, unless plugins say not (`PlayerShieldDisableEvent`).
 
 use super::player::{HOTBAR_START, OFFHAND_SLOT};
 use super::survival::{category, Damage};
@@ -88,6 +88,10 @@ impl Server {
     /// Seconds the attacker's main-hand weapon disables a shield for (its `weapon` component's
     /// `disable_blocking_for_seconds`: axes 5).
     fn weapon_disables_blocking(&self, world: usize, attacker: i32) -> f32 {
+        // A warden's fists do as an axe does (`Warden.getSecondsToDisableBlocking`).
+        if self.worlds[world].entities.get(&attacker).is_some_and(|e| e.info.name == super::warden::WARDEN) {
+            return 5.0;
+        }
         let held = match self.players.get(&attacker) {
             Some(p) => p.held_item().0.clone(),
             None => self.worlds[world].entities.get(&attacker).and_then(|e| e.mob()).and_then(|m| m.equipment[0].0.clone()),
