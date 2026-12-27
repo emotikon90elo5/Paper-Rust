@@ -239,12 +239,6 @@ public final class CraftServer extends AbstractServer {
     }
 
     /**
-     * Sends a command to the Rust server without waiting for it. From the main thread it runs
-     * in order with everything else the main thread asks; elsewhere it is queued. Only for
-     * commands during which the server tells plugins nothing (no events): plugin code goes on
-     * meanwhile, so the host could not answer the server's calls in order.
-     */
-    /**
      * Sends from the main thread without waiting and without moving the epoch on, for calls
      * whose effect the host knows already: the block changes its section cache holds (see
      * {@link io.papermc.paperrs.host.world.BlockEdits}).
@@ -265,8 +259,26 @@ public final class CraftServer extends AbstractServer {
         this.bridge().beforeMainWrite(this.blockEdits::flush);
     }
 
+    /**
+     * What {@link #send} sends that only tells clients something: the server's handlers of
+     * these change no block, entity or player state the host caches, so the cache stays good.
+     */
+    private static final Set<String> ONLY_TELLS_CLIENTS = Set.of("bossbar.update", "player.block_change", "player.block_damage", "player.camera", "player.clear_title",
+        "player.equipment_change", "player.game_event", "player.hurt_animation", "player.open_book", "player.play_sound", "player.resource_pack_pop", "player.resource_pack_push",
+        "player.send_experience", "player.send_health", "player.send_message", "player.send_plugin_message", "player.send_tab_list", "player.send_title", "player.set_display_name",
+        "player.set_list_name", "player.stop_sound", "player.swing", "player.transfer", "player.update_commands", "player.update_inventory");
+
+    /**
+     * Sends a command to the Rust server without waiting for it. From the main thread it runs
+     * in order with everything else the main thread asks; elsewhere it is queued. Only for
+     * commands during which the server tells plugins nothing (no events): plugin code goes on
+     * meanwhile, so the host could not answer the server's calls in order.
+     */
     public void send(final String method, final Map<String, Object> args) {
-        this.epoch++;
+        // (Other threads run while the server ticks, so they do look again.)
+        if (!this.bridge().isMainThread() || !ONLY_TELLS_CLIENTS.contains(method)) {
+            this.epoch++;
+        }
         if (this.bridge().isMainThread()) {
             this.bridge().send(method, args);
         } else {
@@ -394,6 +406,10 @@ public final class CraftServer extends AbstractServer {
         final HostPlayer player = this.players.remove(uuid);
         if (player != null) {
             player.markOffline();
+            // As CraftBukkit does after PlayerQuitEvent: the plugin manager forgets the player,
+            // whom plugins' attachments no longer reach. (Not in markOffline, which players who
+            // are still logging in go through.)
+            player.clearPermissions();
         }
         return player;
     }

@@ -16,7 +16,7 @@
 
 pub mod block_updates;
 pub mod borders;
-mod chat;
+pub(crate) mod chat;
 pub mod commands;
 mod handlers;
 mod join;
@@ -300,6 +300,9 @@ pub struct Server {
     /// The fingerprint of each player's state when it was last sent (see
     /// `plugins::events::flush_states`); dropped when the player sends a packet.
     pub(crate) plugin_state_marks: FastMap<i32, u64>,
+    /// While a player's block break waits for `BlockDropItemEvent`: the items it dropped so
+    /// far (world and entity id), for which `ItemSpawnEvent` has not been fired yet.
+    pub(crate) captured_drops: Option<Vec<(usize, i32)>>,
     // Paper-RS plugin API state (custom inventories, the launcher kept for `/reload`, ...),
     // scoreboards and the name cache; see `plugins::PluginData`, `scoreboard` and `usercache`.
     pub plugin_data: crate::plugins::PluginData,
@@ -360,6 +363,17 @@ impl ServerHandle {
         let _ = self.shared.to_main.send(MainTask::Shutdown);
     }
 
+    /// Kills the plugin host if it runs, without `onDisable`: the way out when a plugin hangs
+    /// and the main thread waits for it, so that the server can stop and save the worlds.
+    /// Returns whether there was one.
+    pub fn kill_plugin_host(&self) -> bool {
+        let host = self.shared.running_host.lock().clone();
+        if let Some(host) = &host {
+            host.kill_now();
+        }
+        host.is_some()
+    }
+
     /// Runs `f` on the main thread and returns its result.
     pub fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut Server) -> T + Send + 'static) -> Option<T> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -402,6 +416,7 @@ impl Server {
             stopping: AtomicBool::new(false),
             bound_port: AtomicI32::new(0),
             plugin_host: RwLock::new(None),
+            running_host: Default::default(),
             outgoing: Default::default(),
             boost: Default::default(),
         });
@@ -532,6 +547,7 @@ impl Server {
             plugin_list: Vec::new(),
             plugin_state_cache: HashMap::new(),
             plugin_state_marks: FastMap::default(),
+            captured_drops: None,
             // Plugin API state, scoreboards and the name cache (see the struct fields).
             plugin_data: Default::default(),
             scoreboards: scoreboard::Scoreboards::new(),

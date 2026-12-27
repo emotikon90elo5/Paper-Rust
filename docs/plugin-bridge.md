@@ -23,6 +23,11 @@ line per log line, and anything else (a plugin printing to `System.out`) is logg
 If the host dies, the server stops (the default, since protection plugins would be gone
 silently) or, with `on-host-crash = "continue"`, keeps running without plugins.
 
+A plugin that hangs on the host's main thread stops the server too: it waits for the answer
+as long as it takes, since a plugin may just be slow (it logs a warning), and asking it to
+stop waits as well. A second Ctrl-C or SIGTERM kills the host at once, without `onDisable`,
+and the server saves the worlds and stops.
+
 ## `/reload`
 
 Paper reloads plugins inside its JVM. Paper-RS restarts the plugin host instead:
@@ -87,7 +92,9 @@ event then sees no listeners), and calls that fire events (`player.kick`) are wa
 
 Blocks are read a section at a time (`world.section`: its palette of states, two bytes of
 palette index per block and where it has block entities), kept until something crosses the
-bridge (the host's epoch: every waited call, and every call of the server into the host).
+bridge (the host's epoch: every waited call, and every call of the server into the host; not
+what the main thread sends only for clients, such as a message or a sound, which changes
+nothing the host caches: `CraftServer.ONLY_TELLS_CLIENTS`).
 Changes the host's main thread makes without physics (all of WorldEdit's edits in its usual
 mode, and Bukkit's `setType(type, false)` unless a block entity goes with it: a chest
 replaced by another block drops its items and fires events, so that is a call) change only
@@ -199,7 +206,7 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.drop_item` | `uuid`, `item_entity` (already spawned), `item` | `cancelled` (`PlayerDropItemEvent`; the item goes back to the player) |
 | `event.entity_damage` | `target`, `cause` (damage type), `amount`, `attacker`, `direct` (the projectile), `source_position`; also `attacker_player` / `attacker_entity` | `cancelled`, `amount` (`EntityDamageEvent`, `EntityDamageByEntityEvent`, `EntityDamageByBlockEvent`) |
 | `event.entity_death` | `entity`, `type`, `value` (state), `cause`, `killer`, `drops`, `xp` | `cancelled`, `drops`, `xp` (`EntityDeathEvent`) |
-| `event.player_death` | `uuid`, `message`, `cause`, `killer`, `drops`, `xp`, `keep_inventory`, `keep_level` | `cancelled`, `message` (null: none), `drops`, `xp`, `keep_inventory`, `keep_level` (`PlayerDeathEvent`) |
+| `event.player_death` | `uuid`, `message`, `cause`, `killer`, `drops`, `xp`, `keep_inventory`, `keep_level` | `cancelled`, `message` (null: none), `drops`, `xp`, `keep_inventory`, `keep_level`, `kept` (items that stay with the player otherwise), and `new_level`, `new_total_exp`, `new_exp` (what the player has afterwards unless the level is kept) (`PlayerDeathEvent`) |
 | `event.respawn` | `uuid`, `world`, `x`, `y`, `z`, `yaw`, `pitch` | the location (`PlayerRespawnEvent`) |
 | `event.creature_spawn` | `entity`, `type`, `value` (state), `world`, `x`, `y`, `z`, `reason` | `cancelled` (`CreatureSpawnEvent`; the mob is removed again) |
 | `event.trade` | `uuid`, `merchant` (`{entity, value}` or `{merchant}`), `recipe`, `reward_exp`, `increase_uses` | `cancelled`, `recipe`, `reward_exp`, `increase_uses` (`PlayerTradeEvent` for villagers and wandering traders, `PlayerPurchaseEvent` for plugin merchants; a changed recipe stays on the offer) |
@@ -213,12 +220,13 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.statistic_increment` | `uuid`, `type` (stat type), `key`, `old`, `new` | `cancelled` (`PlayerStatisticIncrementEvent`; as in CraftBukkit, not fired for statistics counted every tick or by the centimetre) |
 | `event.command_preprocess` | `uuid`, `message` (with `/`) | `cancelled`, `message` |
 | `event.server_command` | `command` | `cancelled`, `command` |
-| `event.block_break` | `uuid`, `world`, `x`, `y`, `z`, `state` | `cancelled` |
+| `event.block_break` | `uuid`, `world`, `x`, `y`, `z`, `state`, `drop_items` (true), `exp` (what the block gives with the tool in hand) | `cancelled`, `drop_items`, `exp` (`BlockBreakEvent`; without `drop_items` the block, its contents and what broke with it drop nothing, but `exp` still counts) |
+| `event.block_drop_items` | `uuid`, `world`, `x`, `y`, `z`, `state` (of the block, now gone), `tile` (its block entity, as `world.tile_data` gives it), `items` (every item that dropped: `{entity, value}`) | `cancelled`, `items` (`BlockDropItemEvent`: items not in the list are gone; `ItemSpawnEvent` follows for those left) |
 | `event.resource_pack_status` | `uuid`, `id` (the pack), `status` (0 loaded ... 7 discarded) | nothing |
 | `event.block_place` | the same, `replaced`, `against` `[x, y, z]`, `offhand`, and for a block in two halves `second` `{x, y, z, state, replaced}` | `cancelled` (`BlockPlaceEvent`, or `BlockMultiPlaceEvent` for doors, beds and tall plants); the server places the block after the event, unless a listener has set that block itself |
 | `event.interact` | `uuid`, `world`, `action` (`LEFT_CLICK_BLOCK`, `RIGHT_CLICK_BLOCK`, `LEFT_CLICK_AIR`, `RIGHT_CLICK_AIR`, `PHYSICAL`), `hand` (0 main, 1 off), and for a block `x`, `y`, `z`, `face` (0 down to 5 east, -1 none) and `cursor` `[x, y, z]` on it | `use_block`, `use_item` (`DEFAULT`, `ALLOW`, `DENY`; `PlayerInteractEvent`): a denied block is not used (no door, chest, lever, plate or trampled farmland), a denied item not used on it or in the air; a cancelled left click breaks nothing |
 | `event.interact_entity` | `uuid`, `entity` (a mob, any entity or a player), `hand`, `at` `[x, y, z]` (where it was clicked, relative to its position) | `cancelled` (`PlayerInteractAtEntityEvent`, which `PlayerInteractEntityEvent` listeners hear too: no riding, trading, taming, ...) |
-| `event.entity_explode` / `event.block_explode` | `world`, `x`, `y`, `z` (the centre), `blocks` `[[x, y, z]]`, `result` (`DESTROY`, `DESTROY_WITH_DECAY`), and `entity` for the first | `cancelled`, `blocks` (`EntityExplodeEvent`, `BlockExplodeEvent`): only the blocks left are broken |
+| `event.entity_explode` / `event.block_explode` | `world`, `x`, `y`, `z` (the centre), `blocks` `[[x, y, z]]`, `result` (`DESTROY`, `DESTROY_WITH_DECAY`), `yield` (the share of the blocks that drops its loot: 1, or 1 / radius with decay), and `entity` for the first | `cancelled`, `blocks`, `yield` (`EntityExplodeEvent`, `BlockExplodeEvent`): only the blocks left are broken, and drop that share |
 | `event.toggle_sneak` / `event.toggle_sprint` / `event.toggle_flight` | `uuid`, `sneaking` / `sprinting` / `flying` | `cancelled` (`PlayerToggleSneakEvent`, ...: the server keeps the old state; a player kept from flying is told so) |
 | `event.item_held` | `uuid`, `previous`, `new` (hotbar slots) | `cancelled` (`PlayerItemHeldEvent`: the player is sent back to the old slot) |
 | `event.swap_hands` | `uuid`, `main`, `off` (the items each hand is to get) | `cancelled`, `main`, `off` (`PlayerSwapHandItemsEvent`) |
@@ -299,9 +307,9 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.regain_health` | `entity`, `amount`, `reason` (`RegainReason`) | `cancelled`, `amount` (`EntityRegainHealthEvent`) |
 | `event.combust` | `entity`, `world`, `seconds`, and `by_entity` (what set it alight) or `by_block` `[x, y, z]` | `cancelled`, `seconds` (`EntityCombustEvent`, `EntityCombustByEntityEvent`, `EntityCombustByBlockEvent`) |
 | `event.block_ignite` | `world`, `x`, `y`, `z`, `cause` (`IgniteCause`), and `entity` (a player, a lightning bolt, a fireball's shooter, what exploded) or `from` `[x, y, z]` (lava, a dispenser) | `cancelled` (`BlockIgniteEvent`; flint and steel still wears, a fire charge is still used up) |
-| `event.move` | `uuid`, `from`, `to` (`x y z yaw pitch`) | `cancelled`, or a changed `to` |
+| `event.move` | `uuid`, `from`, `to` (`x y z yaw pitch`) | `cancelled`, or a changed `to` (with its `world`, the player's own if missing): a teleport with the cause `PLUGIN`, which fires `event.teleport` |
 | `event.game_mode_change` | `uuid`, `mode` | `cancelled` |
-| `event.chat` (async) | `uuid`, `message`, `default` | `cancelled`, `deliveries`: `[{viewer, message}]` rendered per viewer (`viewer` is a UUID or `console`) |
+| `event.chat` (async) | `uuid`, `message`, `default` | `cancelled`, `message` (plain text), `deliveries`: `[{viewer, message}]` rendered per viewer (`viewer` is a UUID or `console`) |
 | `event.server_list_ping` (async) | `address`, `motd`, `online`, `max`, `protocol`, `version` | the same fields as changed, `hide_players`, `sample`, `cancelled` |
 | `event.pre_login` (async) | `name`, `uuid`, `address` | `result` (`ALLOWED`, `KICK_BANNED`, ...), `message` |
 | `event.login` | `player` (a state for a player that has not joined yet), `address`, `hostname`, `result` (the server's own verdict: `ALLOWED`, `KICK_BANNED`, `KICK_WHITELIST`, `KICK_FULL`), `message` | `result`, `message` (`PlayerLoginEvent`; the host keeps the player and joins it as that object) |
@@ -378,7 +386,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `player.set_flight` | `uuid`, any of `allow_flight`, `flying` |
 | `player.perform_command` / `player.chat` | `uuid`, `command` / `message` |
 | `player.send_plugin_message` | `uuid`, `channel`, `data` |
-| `player.update_commands` | `uuid` |
+| `player.update_commands` | `uuid` (the command tree follows once the server can ask the host for its commands, so after the plugin code that is running) |
 | `player.play_sound` | `uuid`, `sound`, `category`, `x`, `y`, `z`, `volume`, `pitch` |
 | `player.block_change` | `uuid`, `x`, `y`, `z`, `state` (a block only this player sees) |
 | `player.resource_pack_push` / `player.resource_pack_pop` | `uuid`, `id` (the pack), `url`, `hash`, `forced`, `prompt` (JSON) / `uuid`, and `id` or nothing for all |
@@ -409,7 +417,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `entity.shear` / `entity.breed_item` | `id` (a sheep; answers the state) / `id`, `item` (answers whether the animal is bred with it) |
 | `entity.add_passenger` / `entity.remove_passenger` / `entity.eject` | `id`, `passenger` (`{player}`/`{entity}`) / `id`, `passenger` / `id` (answers whether anything changed) |
 | `entity.leave_vehicle` | `rider` (`{player}`/`{entity}`) (answers whether it was riding) |
-| `entity.pdc` / `entity.set_pdc` | `target` (`{player}`/`{entity}`) / `target`, `data` (network NBT bytes, empty to clear): a persistent data container, saved with the player or entity as `BukkitValues` |
+| `entity.pdc` / `entity.set_pdc` | `target` (`{player}`/`{entity}`) / `target`, `id`, `data` (network NBT bytes, empty to clear; `entity.pdc` answers null when there is no such entity): a persistent data container, read for the entity id `id` and written only while the target still has it, saved with the player or entity as `BukkitValues` |
 | `entity.teleport` / `entity.remove` | `id`, `world`, `x`, `y`, `z`, `yaw`, `pitch` / `id` |
 | `entity.damage` | `id` (also of a player), `amount`, `source` (`{player}`/`{entity}`) |
 | `entity.add_effect` | `id` (also of a player), `effect`, `duration` (-1 infinite), `amplifier`, `ambient`, `particles`, `icon` (answers whether it took) |

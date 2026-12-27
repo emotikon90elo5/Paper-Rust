@@ -12,8 +12,8 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * Folia's entity scheduler ({@code Entity.getScheduler()}) for a server with one main thread:
- * tasks run on the main thread through the Bukkit scheduler while the entity is valid. Once the
- * entity is gone (removed, dead, or a player who left), a task does not run again; its
+ * tasks run on the main thread through the Bukkit scheduler while the entity is there. Once it
+ * is gone (removed, dead, or a player who left), a task does not run again; its
  * {@code retired} callback runs once instead, as on Paper.
  */
 public final class HostEntityScheduler implements EntityScheduler {
@@ -24,7 +24,8 @@ public final class HostEntityScheduler implements EntityScheduler {
     }
 
     private boolean retired() {
-        return !this.entity.isValid();
+        // A dead player is the same entity again after respawning: only leaving retires it.
+        return this.entity instanceof final org.bukkit.entity.Player player ? !player.isOnline() : !this.entity.isValid();
     }
 
     @Override

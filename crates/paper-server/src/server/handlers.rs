@@ -353,8 +353,18 @@ impl Server {
                     self.teleport(id, from);
                     return;
                 }
-                crate::plugins::events::MoveOutcome::Redirect(target) => {
-                    self.teleport(id, target);
+                crate::plugins::events::MoveOutcome::Redirect(world, target) => {
+                    // A teleport from where the player was, which plugins may still refuse
+                    // (then the move just does not happen).
+                    if let Some(p) = self.players.get_mut(&id).filter(|p| p.loc == to) {
+                        p.loc = old_loc;
+                        p.on_ground = was_on_ground;
+                    }
+                    if !self.teleport_for(id, world, target, "PLUGIN") {
+                        if let Some(at) = self.players.get(&id).map(|p| p.loc) {
+                            self.teleport(id, at);
+                        }
+                    }
                     return;
                 }
             }
@@ -523,14 +533,41 @@ impl Server {
         if blocks::is_air(old) || blocks::block_of_state(old).hardness < 0.0 && self.players[&id].game_mode != GameMode::Creative {
             return false;
         }
-        if !crate::plugins::events::on_block_break(self, id, world, pos, old) {
+        let exp = self.break_experience(id, world, old);
+        let Some(outcome) = events::on_block_break(self, id, world, pos, old, exp) else { return false };
+        // A plugin may have changed the block: it breaks as it is now.
+        let old = self.worlds[world].block_at(pos.x, pos.y, pos.z).unwrap_or(blocks::AIR);
+        if blocks::is_air(old) {
             return false;
         }
+        // Plugins see all the drops at once (`BlockDropItemEvent`), so they are held back
+        // until the block is gone; `setDropItems(false)` keeps them from dropping at all.
+        let asks = outcome.drop_items && (events::listens(self, "BlockDropItemEvent") || events::listens(self, "event.block_drop_items"));
+        let tile = if asks { crate::plugins::api::tile_value(self, world, pos) } else { paper_bridge::Value::Null };
+        let held_back = (asks || !outcome.drop_items).then(|| self.captured_drops.replace(Vec::new()));
         // Block updates: neighbours react, a waterlogged block leaves its water.
-        if !self.player_destroy_block(world, pos, id) {
+        let removed = self.player_destroy_block(world, pos, id);
+        if removed {
+            self.after_player_broke_block(id, world, pos, old, outcome.drop_items);
+        }
+        if let Some(outer) = held_back {
+            let drops = std::mem::replace(&mut self.captured_drops, outer).unwrap_or_default();
+            let kept = if asks { events::on_block_drop_items(self, id, world, pos, old, tile, &drops) } else { Vec::new() };
+            for (world, item) in drops {
+                if !kept.contains(&item) {
+                    self.worlds[world].remove_entity(item);
+                } else if self.worlds[world].entities.contains_key(&item) {
+                    self.keep_spawned_item(world, item);
+                }
+            }
+        }
+        if !removed {
             return false;
         }
-        self.after_player_broke_block(id, world, pos, old);
+        if outcome.exp > 0 && self.worlds[world].rules.bool("block_drops") {
+            let at = crate::world::entity::Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
+            self.award_experience(world, at, outcome.exp);
+        }
         // Break particles and sound for everyone else; the breaker's client plays its own.
         let effect = play::LevelEvent { event: 2001, pos, data: old as i32, global: false };
         let chunk = crate::world::chunk::ChunkPos::of_block(pos.x, pos.z);

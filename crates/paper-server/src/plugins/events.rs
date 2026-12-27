@@ -196,18 +196,20 @@ pub fn on_interact_entity(server: &mut Server, id: i32, target: i32, hand: i32, 
 }
 
 /// An explosion is about to break blocks (`EntityExplodeEvent`, or `BlockExplodeEvent` when
-/// no entity caused it): the blocks plugins leave it, or `None` if they cancelled it.
-pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center: crate::world::entity::Vec3, blocks: Vec<(i32, i32, i32)>, decay: bool) -> Option<Vec<(i32, i32, i32)>> {
+/// no entity caused it): the blocks plugins leave it and the share of them that drops their
+/// loot (`yield_`, at first), or `None` if they cancelled it.
+pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center: crate::world::entity::Vec3, blocks: Vec<(i32, i32, i32)>, decay: bool, yield_: f32) -> Option<(Vec<(i32, i32, i32)>, f32)> {
     let source = source.filter(|s| server.players.contains_key(s) || server.worlds[world].entities.contains_key(s));
     let event = if source.is_some() { "EntityExplodeEvent" } else { "BlockExplodeEvent" };
     if !listens(server, event) {
-        return Some(blocks);
+        return Some((blocks, yield_));
     }
     let mut args = bmap! {
         "world" => server.worlds[world].name.clone(),
         "x" => center.x, "y" => center.y, "z" => center.z,
         "blocks" => Value::List(blocks.iter().map(|(x, y, z)| Value::List(vec![(*x).into(), (*y).into(), (*z).into()])).collect()),
         "result" => if decay { "DESTROY_WITH_DECAY" } else { "DESTROY" },
+        "yield" => yield_,
     };
     if let Some(s) = source {
         args.set("entity", entity_ref(server, s));
@@ -215,11 +217,14 @@ pub fn on_explode(server: &mut Server, world: usize, source: Option<i32>, center
     let method = if source.is_some() { "event.entity_explode" } else { "event.block_explode" };
     match fire(server, event, method, args) {
         Some(result) if result.bool("cancelled") == Some(true) => None,
-        Some(result) => match result.list("blocks") {
-            Some(left) => Some(left.iter().filter_map(|b| Some((b.at(0).as_i64()? as i32, b.at(1).as_i64()? as i32, b.at(2).as_i64()? as i32))).collect()),
-            None => Some(blocks),
-        },
-        None => Some(blocks),
+        Some(result) => {
+            let blocks = match result.list("blocks") {
+                Some(left) => left.iter().filter_map(|b| Some((b.at(0).as_i64()? as i32, b.at(1).as_i64()? as i32, b.at(2).as_i64()? as i32))).collect(),
+                None => blocks,
+            };
+            Some((blocks, result.f64("yield").map_or(yield_, |y| y as f32)))
+        }
+        None => Some((blocks, yield_)),
     }
 }
 
@@ -552,18 +557,55 @@ pub fn on_resource_pack_status(server: &mut Server, id: i32, pack: uuid::Uuid, s
     fire(server, "PlayerResourcePackStatusEvent", "event.resource_pack_status", args);
 }
 
-/// A player is about to break a block. Returns whether the break may proceed.
-pub fn on_block_break(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32) -> bool {
-    let Some(player) = server.players.get(&id) else { return true };
+/// How a block breaks, after `BlockBreakEvent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockBreak {
+    /// Whether the block drops items (`setDropItems`).
+    pub drop_items: bool,
+    /// The experience it drops (`setExpToDrop`).
+    pub exp: i32,
+}
+
+/// A player is about to break a block that would give `exp` experience. `None` if a plugin
+/// cancelled the break.
+pub fn on_block_break(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32, exp: i32) -> Option<BlockBreak> {
+    let unchanged = BlockBreak { drop_items: true, exp };
+    let Some(player) = server.players.get(&id) else { return Some(unchanged) };
     let args = bmap! {
         "uuid" => player.uuid().to_string(),
         "world" => server.worlds[world].name.clone(),
         "x" => pos.x, "y" => pos.y, "z" => pos.z,
         "state" => paper_data::blocks::state_to_string(state),
+        "drop_items" => true,
+        "exp" => exp,
     };
     match fire(server, "BlockBreakEvent", "event.block_break", args) {
-        Some(result) => result.bool("cancelled") != Some(true),
-        None => true,
+        Some(result) if result.bool("cancelled") == Some(true) => None,
+        Some(result) => Some(BlockBreak { drop_items: result.bool("drop_items").unwrap_or(true), exp: result.i32("exp").unwrap_or(exp) }),
+        None => Some(unchanged),
+    }
+}
+
+/// `BlockDropItemEvent`: the block at `pos`, `state` until just now (with the block entity
+/// `tile`), dropped `drops` (world and entity id). Returns the ids of those that stay.
+pub fn on_block_drop_items(server: &mut Server, id: i32, world: usize, pos: BlockPos, state: u32, tile: Value, drops: &[(usize, i32)]) -> Vec<i32> {
+    let all = || drops.iter().map(|(_, item)| *item).collect();
+    let Some(player) = server.players.get(&id) else { return all() };
+    let args = bmap! {
+        "uuid" => player.uuid().to_string(),
+        "world" => server.worlds[world].name.clone(),
+        "x" => pos.x, "y" => pos.y, "z" => pos.z,
+        "state" => paper_data::blocks::state_to_string(state),
+        "tile" => tile,
+        "items" => Value::List(drops.iter().map(|(_, item)| entity_ref(server, *item)).collect()),
+    };
+    match fire(server, "BlockDropItemEvent", "event.block_drop_items", args) {
+        Some(result) if result.bool("cancelled") == Some(true) => Vec::new(),
+        Some(result) => match result.list("items") {
+            Some(items) => items.iter().filter_map(|item| item.i32("entity")).collect(),
+            None => all(),
+        },
+        None => all(),
     }
 }
 
@@ -616,7 +658,8 @@ pub fn on_block_place(server: &mut Server, id: i32, world: usize, pos: BlockPos,
 pub enum MoveOutcome {
     Allow,
     Cancel,
-    Redirect(crate::server::player::Location),
+    /// To another place, perhaps in another world.
+    Redirect(usize, crate::server::player::Location),
 }
 
 /// A player moved (only fired if a plugin listens for `PlayerMoveEvent`).
@@ -639,10 +682,12 @@ pub fn on_move(server: &mut Server, id: i32, from: crate::server::player::Locati
                     yaw: t.f64("yaw").map_or(to.yaw, |v| v as f32),
                     pitch: t.f64("pitch").map_or(to.pitch, |v| v as f32),
                 };
-                if target == to {
+                let current = server.players.get(&id).map_or(0, |p| p.world);
+                let world = t.str("world").and_then(|name| server.worlds.iter().position(|w| w.name == name)).unwrap_or(current);
+                if target == to && world == current {
                     MoveOutcome::Allow
                 } else {
-                    MoveOutcome::Redirect(target)
+                    MoveOutcome::Redirect(world, target)
                 }
             }
             _ => MoveOutcome::Allow,
@@ -661,47 +706,64 @@ pub fn on_game_mode_change(server: &mut Server, id: i32, mode: crate::config::Ga
     }
 }
 
-/// A player chatted. Plugins see the message asynchronously (as with Paper's
-/// `AsyncChatEvent`); the rendered lines come back per recipient and are delivered here.
-pub fn on_chat(server: &mut Server, id: i32, message: &str, default: Component) -> bool {
-    let Some(conn) = server.plugins.clone() else { return false };
-    if !server.plugin_events.contains("AsyncChatEvent") && !server.plugin_events.contains("AsyncPlayerChatEvent") {
+/// A player chatted. Java plugins see the message asynchronously (as with Paper's
+/// `AsyncChatEvent`), and Rust plugins once they decided, on the main thread; the rendered
+/// lines come back per recipient and are delivered here. `sender` is the player's name as
+/// chat shows it. Returns false if no plugin listens.
+pub fn on_chat(server: &mut Server, id: i32, message: &str, sender: Component) -> bool {
+    const BUKKIT: [&str; 2] = ["AsyncChatEvent", "AsyncPlayerChatEvent"];
+    let java = server.plugins.clone().filter(|_| BUKKIT.iter().any(|e| server.java_events.contains(*e)));
+    if java.is_none() && !server.native.listened().any(|e| e == "event.chat" || BUKKIT.contains(&e.as_str())) {
         return false;
     }
     let Some(uuid) = server.players.get(&id).map(|p| p.uuid().to_string()) else { return false };
-    flush_states(server);
+    let default = crate::server::chat::chat_line(&sender, message);
     let args = bmap! { "uuid" => uuid, "message" => message, "default" => component_value(&default) };
-    let fallback = default.clone();
-    conn.call_then("event.chat", args, move |server, result| match result {
-        Ok(result) => {
-            if result.bool("cancelled") == Some(true) {
-                return;
-            }
-            for entry in result.list("deliveries").unwrap_or(&[]) {
-                let Some(message) = component_from(entry.get("message")) else { continue };
-                match entry.str("viewer") {
-                    Some("console") => log::info!("{}", message.to_ansi()),
-                    Some(uuid) => {
-                        // Player chat only reaches clients that have chat fully enabled.
-                        let viewer = uuid.parse().ok().and_then(|u| server.by_uuid.get(&u).copied());
-                        if let Some(id) = viewer.filter(|id| server.players.get(id).is_some_and(|p| p.settings.chat_mode == 0)) {
-                            server.send_message(id, &message);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("Chat event failed: {e}");
-            log::info!("{}", fallback.to_ansi());
-            let packet = paper_protocol::packets::play::SystemChat { content: fallback, overlay: false };
-            for player in server.players.values().filter(|p| p.settings.chat_mode == 0) {
-                player.conn.send(&packet);
-            }
-        }
+    let Some(conn) = java else {
+        finish_chat(server, args, sender, None);
+        return true;
+    };
+    flush_states(server);
+    conn.call_then("event.chat", args.clone(), move |server, result| {
+        let outcome = result.inspect_err(|e| log::error!("Chat event failed: {e}")).ok();
+        finish_chat(server, args, sender, outcome);
     });
     true
+}
+
+/// Gives a chat message to the Rust plugins, after Java plugins (`java`: what they decided,
+/// if any heard of it), and delivers what is left of it: the lines of `deliveries`, or the
+/// vanilla one for everyone.
+fn finish_chat(server: &mut Server, args: Value, sender: Component, java: Option<Value>) {
+    let before = java.clone().unwrap_or_else(|| args.clone());
+    let outcome = super::native::fire(server, "AsyncChatEvent", "event.chat", &args, java).unwrap_or_else(|| args.clone());
+    if outcome.bool("cancelled") == Some(true) {
+        return;
+    }
+    // A Rust plugin that changes the message has it shown the vanilla way, unless it changes
+    // the lines too.
+    let message = outcome.str("message").or(args.str("message")).unwrap_or_default();
+    let line = crate::server::chat::chat_line(&sender, message);
+    let changed = before.str("message") != outcome.str("message");
+    let Some(deliveries) = outcome.list("deliveries") else {
+        server.broadcast_chat(&line);
+        return;
+    };
+    let rendered = if changed && before.list("deliveries") == Some(deliveries) { Some(&line) } else { None };
+    for entry in deliveries {
+        let Some(message) = rendered.cloned().or_else(|| component_from(entry.get("message"))) else { continue };
+        match entry.str("viewer") {
+            Some("console") => log::info!("{}", message.to_ansi()),
+            Some(uuid) => {
+                // Player chat only reaches clients that have chat fully enabled.
+                let viewer = uuid.parse().ok().and_then(|u| server.by_uuid.get(&u).copied());
+                if let Some(id) = viewer.filter(|id| server.players.get(id).is_some_and(|p| p.settings.chat_mode == 0)) {
+                    server.send_message(id, &message);
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 /// A player is about to pick up an item entity (`PlayerAttemptPickupItemEvent`, then
@@ -881,6 +943,13 @@ pub struct PlayerDeath {
     pub drops: Vec<paper_protocol::types::Slot>,
     /// Experience dropped.
     pub xp: i32,
+    /// Items that stay with the player when the inventory is cleared (`getItemsToKeep`).
+    pub kept: Vec<paper_protocol::types::Slot>,
+    /// The level, the total experience and the points on top that the player comes back with
+    /// when the level is not kept.
+    pub new_level: i32,
+    pub new_total_exp: i32,
+    pub new_exp: i32,
 }
 
 /// PlayerDeathEvent. Returns `None` when a plugin cancelled the death (which Paper allows;
@@ -896,6 +965,10 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
         // own items drop).
         drops: if keep { Vec::new() } else { p.inventory.iter().skip(1).filter(|s| !s.is_empty()).cloned().collect() },
         xp: if keep { 0 } else { (p.xp_level * 7).min(100) },
+        kept: Vec::new(),
+        new_level: 0,
+        new_total_exp: 0,
+        new_exp: 0,
     };
     if !listens(server, "PlayerDeathEvent") {
         return Some(death);
@@ -911,6 +984,10 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
         "xp" => death.xp,
         "keep_inventory" => death.keep_inventory,
         "keep_level" => death.keep_level,
+        "kept" => Value::List(Vec::new()),
+        "new_level" => 0,
+        "new_total_exp" => 0,
+        "new_exp" => 0,
     };
     match fire(server, "PlayerDeathEvent", "event.player_death", args) {
         Some(result) if result.bool("cancelled") == Some(true) => {
@@ -935,6 +1012,12 @@ pub fn on_player_death(server: &mut Server, id: i32, damage: &crate::server::sur
             if let Some(drops) = result.list("drops") {
                 death.drops = drops.iter().filter_map(|d| super::api::slot_from(d).ok()).filter(|s| !s.is_empty()).collect();
             }
+            if let Some(kept) = result.list("kept") {
+                death.kept = kept.iter().filter_map(|d| super::api::slot_from(d).ok()).filter(|s| !s.is_empty()).collect();
+            }
+            death.new_level = result.i32("new_level").unwrap_or(0).max(0);
+            death.new_total_exp = result.i32("new_total_exp").unwrap_or(0).max(0);
+            death.new_exp = result.i32("new_exp").unwrap_or(0).max(0);
             Some(death)
         }
         None => Some(death),

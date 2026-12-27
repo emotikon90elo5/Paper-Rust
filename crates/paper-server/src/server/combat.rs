@@ -41,8 +41,19 @@ fn entity_in_tag(name: &str, tag: &str) -> bool {
 impl Server {
     // --- block breaking ------------------------------------------------------------------------
 
-    /// Drops, tool wear and exhaustion after a player broke a block.
-    pub(super) fn after_player_broke_block(&mut self, id: i32, world: usize, pos: BlockPos, old: u32) {
+    /// The experience a block gives when this player breaks it: ores, spawners and sculk,
+    /// mined with the right tool, outside creative mode.
+    pub(super) fn break_experience(&self, id: i32, world: usize, state: u32) -> i32 {
+        let Some(player) = self.players.get(&id) else { return 0 };
+        let held = player.held_item();
+        if player.game_mode == GameMode::Creative || paper_data::physics::requires_correct_tool(state) && !self.tool_is_correct(held, state) {
+            return 0;
+        }
+        self.block_experience_with(world, state, Some(held))
+    }
+
+    /// Drops (if `drop_items`), tool wear and exhaustion after a player broke a block.
+    pub(super) fn after_player_broke_block(&mut self, id: i32, world: usize, pos: BlockPos, old: u32, drop_items: bool) {
         let Some(player) = self.players.get(&id) else { return };
         if player.game_mode == GameMode::Creative {
             return;
@@ -58,12 +69,8 @@ impl Server {
         if harvested {
             self.award_stat(id, "minecraft:mined", blocks::block_of_state(old).name, 1);
         }
-        if self.worlds[world].rules.bool("block_drops") {
+        if drop_items && self.worlds[world].rules.bool("block_drops") {
             self.drop_block_loot(world, pos, old, Some(&held), None);
-            // Ores, spawners and sculk give experience, mined with the right tool.
-            if harvested {
-                self.drop_block_experience(world, pos, old, Some(&held));
-            }
         }
         self.add_exhaustion(id, 0.005);
         // Tools wear when they break something that takes time to break.
@@ -1022,10 +1029,14 @@ impl Server {
                 None => self.worlds[world].rules.bool("block_explosion_drop_decay"),
             };
             let drops = self.worlds[world].rules.bool("block_drops");
-            let left = crate::plugins::events::on_explode(self, world, source, center, list.clone(), decay);
+            let share = if decay { 1.0 / radius } else { 1.0 };
+            let left = crate::plugins::events::on_explode(self, world, source, center, list.clone(), decay, share);
             let cancelled = left.is_none();
             // (Fire can still only catch where blocks were broken.)
-            list = left.unwrap_or(list);
+            let share = left.as_ref().map_or(share, |(_, share)| *share);
+            list = left.map_or(list, |(blocks, _)| blocks);
+            // The loot is rolled for the radius that share belongs to, as CraftBukkit does.
+            let loot_radius = (share < 1.0).then(|| 1.0 / share.max(0.0));
             for &(x, y, z) in list.iter().filter(|_| !cancelled) {
                 let Some(state) = self.worlds[world].block_at(x, y, z) else { continue };
                 if blocks::is_air(state) {
@@ -1050,7 +1061,7 @@ impl Server {
                     continue;
                 }
                 if drops {
-                    self.drop_block_loot(world, pos, state, None, if decay { Some(radius) } else { None });
+                    self.drop_block_loot(world, pos, state, None, loot_radius);
                 }
                 if self.set_block_and_update(world, pos, blocks::AIR) {
                     broken += 1;

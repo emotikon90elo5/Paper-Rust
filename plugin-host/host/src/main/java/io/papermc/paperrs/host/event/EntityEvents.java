@@ -133,7 +133,8 @@ final class EntityEvents {
         event.setKeepLevel(Values.bool(args, "keep_level", false));
         event.callEvent();
         return Values.of("cancelled", event.isCancelled(), "message", Components.toJson(event.deathMessage()), "drops", values(event.getDrops()),
-            "xp", event.getDroppedExp(), "keep_inventory", event.getKeepInventory(), "keep_level", event.getKeepLevel(),
+            "xp", event.shouldDropExperience() ? event.getDroppedExp() : 0, "kept", values(event.getItemsToKeep()),
+            "new_level", event.getNewLevel(), "new_total_exp", event.getNewTotalExp(), "new_exp", event.getNewExp(), "keep_inventory", event.getKeepInventory(), "keep_level", event.getKeepLevel(),
             "revive_health", event.getReviveHealth());
     }
 

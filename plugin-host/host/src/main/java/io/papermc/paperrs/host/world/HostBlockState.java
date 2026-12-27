@@ -61,8 +61,18 @@ public final class HostBlockState implements HostProxies.Backed {
         return of(block, state, false);
     }
 
-    /** A snapshot; blocks with a block entity of no more particular kind are {@link TileState}s. */
+    /** {@link #of(HostBlock, String)} of a block whose block entity {@code tile} ({nbt, name}, or null) is gone too. */
+    public static BlockState of(final HostBlock block, final String state, final @Nullable Object tile) {
+        final Map<String, Object> read = tile instanceof Map<?, ?> m ? Values.map(m) : new java.util.HashMap<>();
+        return of(block, state, tile != null, read);
+    }
+
     private static BlockState of(final HostBlock block, final String state, final boolean blockEntity) {
+        return of(block, state, blockEntity, null);
+    }
+
+    /** A snapshot; blocks with a block entity of no more particular kind are {@link TileState}s. */
+    private static BlockState of(final HostBlock block, final String state, final boolean blockEntity, final @Nullable Map<String, Object> tile) {
         final String name = state.indexOf('[') < 0 ? state : state.substring(0, state.indexOf('['));
         final String path = name.substring(name.indexOf(':') + 1);
         final Class<? extends BlockState> iface = path.endsWith("_hanging_sign") ? org.bukkit.block.HangingSign.class
@@ -82,7 +92,9 @@ public final class HostBlockState implements HostProxies.Backed {
                 : path.endsWith("shulker_box") ? org.bukkit.block.ShulkerBox.class
                 : blockEntity ? TileState.class : BlockState.class;
         };
-        return HostProxies.create(new HostBlockState(block, iface, state), iface);
+        final HostBlockState snapshot = new HostBlockState(block, iface, state);
+        snapshot.tile = tile;
+        return HostProxies.create(snapshot, iface);
     }
 
     private void setData(final String state) {

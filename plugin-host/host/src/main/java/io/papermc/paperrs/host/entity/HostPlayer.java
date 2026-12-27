@@ -93,6 +93,11 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
         }
     }
 
+    /** Drops all permissions and attachments: the player left. */
+    public void clearPermissions() {
+        this.perm.clearPermissions();
+    }
+
     /** The player from {@code PlayerLoginEvent} joined with this state. */
     public void joined(final Map<String, Object> state) {
         this.entityId = Values.i32(state, "entity_id", 0);
@@ -143,9 +148,12 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     // --- persistent data ------------------------------------------------------------------------
 
+    /** The container last read, kept as long as this object (see {@link Entities#data}). */
+    private volatile io.papermc.paperrs.host.item.@Nullable HostPersistentDataContainer pdc;
+
     @Override
     public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
-        return Entities.data(this.server, Values.of("player", this.getUniqueId().toString()), this.getUniqueId());
+        return this.pdc = Entities.data(this.server, Values.of("player", this.uuid.toString()), this.uuid, this.entityId, this.pdc);
     }
 
     // --- vehicles ------------------------------------------------------------------------------

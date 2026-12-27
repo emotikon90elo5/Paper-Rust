@@ -15,6 +15,9 @@ commands:
   apitest:
     description: Exercises the plugin API (items, gui, chest, entities, offline, scoreboard)
     usage: /apitest <area>
+  parity:
+    description: Exercises what plugins expect of Paper's events
+    usage: /parity <area>
 permissions:
   bukkittest.greet:
     default: true

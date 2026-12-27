@@ -58,6 +58,7 @@ public final class HostEvents {
         GATED.put("PlayerCommandPreprocessEvent", PlayerCommandPreprocessEvent.class);
         GATED.put("ServerCommandEvent", ServerCommandEvent.class);
         GATED.put("BlockBreakEvent", BlockBreakEvent.class);
+        GATED.put("BlockDropItemEvent", org.bukkit.event.block.BlockDropItemEvent.class);
         GATED.put("PlayerResourcePackStatusEvent", org.bukkit.event.player.PlayerResourcePackStatusEvent.class);
         GATED.put("BlockPlaceEvent", BlockPlaceEvent.class);
         GATED.put("PlayerMoveEvent", PlayerMoveEvent.class);
@@ -380,19 +381,23 @@ public final class HostEvents {
         final org.bukkit.ExplosionResult result = org.bukkit.ExplosionResult.valueOf(Values.str(args, "result", "DESTROY"));
         final Object source = args.get("entity");
         final org.bukkit.entity.Entity entity = source instanceof Map<?, ?> ref ? io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(ref)) : null;
+        final float share = (float) Values.f64(args, "yield", 1.0);
         final boolean cancelled;
         final List<Block> left;
+        final float shareLeft;
         if (entity != null) {
-            final org.bukkit.event.entity.EntityExplodeEvent event = new org.bukkit.event.entity.EntityExplodeEvent(entity, at, blocks, 1.0f, result);
+            final org.bukkit.event.entity.EntityExplodeEvent event = new org.bukkit.event.entity.EntityExplodeEvent(entity, at, blocks, share, result);
             event.callEvent();
             cancelled = event.isCancelled();
             left = event.blockList();
+            shareLeft = event.getYield();
         } else {
             final Block block = at.getBlock();
-            final org.bukkit.event.block.BlockExplodeEvent event = new org.bukkit.event.block.BlockExplodeEvent(block, block.getState(), blocks, 1.0f, result);
+            final org.bukkit.event.block.BlockExplodeEvent event = new org.bukkit.event.block.BlockExplodeEvent(block, block.getState(), blocks, share, result);
             event.callEvent();
             cancelled = event.isCancelled();
             left = event.blockList();
+            shareLeft = event.getYield();
         }
         final List<Object> out = new ArrayList<>();
         for (final Block b : left) {
@@ -400,7 +405,7 @@ public final class HostEvents {
                 out.add(List.of((long) b.getX(), (long) b.getY(), (long) b.getZ()));
             }
         }
-        return Values.of("cancelled", cancelled, "blocks", out);
+        return Values.of("cancelled", cancelled, "blocks", out, "yield", (double) shareLeft);
     }
 
     /**
@@ -1570,8 +1575,26 @@ public final class HostEvents {
             }
             case "event.block_break" -> {
                 final BlockBreakEvent event = new BlockBreakEvent(this.block(args), this.player(args));
+                event.setExpToDrop(Values.i32(args, "exp", 0));
                 event.callEvent();
-                yield Values.of("cancelled", event.isCancelled());
+                yield Values.of("cancelled", event.isCancelled(), "drop_items", event.isDropItems(), "exp", event.getExpToDrop());
+            }
+            case "event.block_drop_items" -> {
+                // The block is gone; its state (and block entity) as they were come along.
+                final HostBlock block = (HostBlock) this.block(args);
+                final Map<org.bukkit.entity.Item, Object> refs = new java.util.IdentityHashMap<>();
+                final List<org.bukkit.entity.Item> items = new ArrayList<>();
+                for (final Object ref : Values.list(args.get("items"))) {
+                    final Map<String, Object> of = Values.map(ref);
+                    if (io.papermc.paperrs.host.entity.Entities.of(this.server, of) instanceof org.bukkit.entity.Item item) {
+                        items.add(item);
+                        refs.put(item, Values.of("entity", of.get("entity")));
+                    }
+                }
+                final org.bukkit.event.block.BlockDropItemEvent event = new org.bukkit.event.block.BlockDropItemEvent(block,
+                    io.papermc.paperrs.host.world.HostBlockState.of(block, Values.str(args, "state"), args.get("tile")), this.player(args), items);
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled(), "items", event.getItems().stream().map(refs::get).filter(java.util.Objects::nonNull).toList());
             }
             case "event.block_place" -> {
                 // The server places the block once the event allows it; until then the placed
@@ -1611,7 +1634,7 @@ public final class HostEvents {
                     yield Values.of("cancelled", true);
                 }
                 final Location target = event.getTo();
-                yield target.equals(to) ? Values.of() : Values.of("to", Values.of("x", target.getX(), "y", target.getY(), "z", target.getZ(),
+                yield target.equals(to) ? Values.of() : Values.of("to", Values.of("world", (target.getWorld() == null ? player.getWorld() : target.getWorld()).getName(), "x", target.getX(), "y", target.getY(), "z", target.getZ(),
                     "yaw", (double) target.getYaw(), "pitch", (double) target.getPitch()));
             }
             case "event.game_mode_change" -> {
@@ -1793,7 +1816,7 @@ public final class HostEvents {
                 viewer.sendMessage(rendered);
             }
         }
-        return Values.of("cancelled", false, "deliveries", deliveries);
+        return Values.of("cancelled", false, "message", net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(event.message()), "deliveries", deliveries);
     }
 
     private static SignedMessage signed(final Player player, final String message) {

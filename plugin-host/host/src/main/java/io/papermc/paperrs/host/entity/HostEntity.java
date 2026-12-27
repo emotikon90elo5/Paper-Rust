@@ -505,9 +505,12 @@ public final class HostEntity implements HostProxies.Backed {
         this.server.entityMetadata().removeMetadata(this.self(), key, plugin);
     }
 
-    /** Kept in memory by the host: entities are not saved with their data yet. */
+    /** The container last read, kept as long as this object (see {@link Entities#data}). */
+    private volatile io.papermc.paperrs.host.item.@Nullable HostPersistentDataContainer pdc;
+
+    /** Saved by the server with the entity. */
     public PersistentDataContainer getPersistentDataContainer() {
-        return Entities.data(this.server, Values.of("entity", this.id), this.uuid);
+        return this.pdc = Entities.data(this.server, Values.of("entity", this.id), this.uuid, this.id, this.pdc);
     }
 
     // --- living entities ----------------------------------------------------------------------

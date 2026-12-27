@@ -65,23 +65,36 @@ fn main() -> Result<()> {
         }
     })?;
 
-    // Ctrl-C and SIGTERM stop the server cleanly.
+    // Ctrl-C and SIGTERM stop the server cleanly. If a plugin hangs, the server waits for it;
+    // a second signal kills the plugin host, and the server stops without it.
     let signals = server.handle.clone();
     server.runtime().spawn(async move {
         #[cfg(unix)]
-        {
+        let (mut interrupt, mut term) = {
             use tokio::signal::unix::{signal, SignalKind};
-            let mut term = signal(SignalKind::terminate()).expect("installing the SIGTERM handler");
+            (signal(SignalKind::interrupt()).expect("installing the SIGINT handler"), signal(SignalKind::terminate()).expect("installing the SIGTERM handler"))
+        };
+        let mut stopping = false;
+        loop {
+            #[cfg(unix)]
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
+                _ = interrupt.recv() => {}
                 _ = term.recv() => {}
             }
+            #[cfg(not(unix))]
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+            if !stopping {
+                stopping = true;
+                log::info!("Asked to stop. If a plugin hangs, ask again to stop without it.");
+                signals.shutdown();
+            } else if signals.kill_plugin_host() {
+                log::warn!("Asked to stop again: killed the plugin host, plugins may not have saved their data");
+            } else {
+                log::info!("Still stopping: the worlds are being saved");
+            }
         }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-        signals.shutdown();
     });
 
     server.wait();

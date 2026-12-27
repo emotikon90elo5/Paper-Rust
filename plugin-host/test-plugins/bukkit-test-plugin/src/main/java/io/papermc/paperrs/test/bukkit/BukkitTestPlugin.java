@@ -38,6 +38,7 @@ public final class BukkitTestPlugin extends JavaPlugin implements Listener {
         final ApiTests api = new ApiTests(this);
         this.getServer().getPluginManager().registerEvents(api, this);
         this.getCommand("apitest").setExecutor(api);
+        this.getCommand("parity").setExecutor(new ParityTests(this));
         if (Boolean.getBoolean("paperrs.bench")) {
             new Bench(this).start();
         }
