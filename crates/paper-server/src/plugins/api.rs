@@ -823,9 +823,13 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
         }
         "player.update_commands" => {
             let id = player_id(server, args)?;
-            let level = server.players[&id].op_level;
-            let tree = server.command_tree_for(id, level);
-            server.send(id, &tree);
+            // The host does not wait for this call, so it cannot be asked meanwhile which of
+            // its commands the player may see: the tree is made once the host is done.
+            let _ = server.shared.to_main.send(crate::server::MainTask::Run(Box::new(move |server| {
+                let Some(level) = server.players.get(&id).map(|p| p.op_level) else { return };
+                let tree = server.command_tree_for(id, level);
+                server.send(id, &tree);
+            })));
             Ok(Value::Null)
         }
         "player.play_sound" => {

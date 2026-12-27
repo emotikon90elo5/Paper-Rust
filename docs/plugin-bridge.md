@@ -379,7 +379,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `player.set_flight` | `uuid`, any of `allow_flight`, `flying` |
 | `player.perform_command` / `player.chat` | `uuid`, `command` / `message` |
 | `player.send_plugin_message` | `uuid`, `channel`, `data` |
-| `player.update_commands` | `uuid` |
+| `player.update_commands` | `uuid` (the command tree follows once the server can ask the host for its commands, so after the plugin code that is running) |
 | `player.play_sound` | `uuid`, `sound`, `category`, `x`, `y`, `z`, `volume`, `pitch` |
 | `player.block_change` | `uuid`, `x`, `y`, `z`, `state` (a block only this player sees) |
 | `player.resource_pack_push` / `player.resource_pack_pop` | `uuid`, `id` (the pack), `url`, `hash`, `forced`, `prompt` (JSON) / `uuid`, and `id` or nothing for all |
