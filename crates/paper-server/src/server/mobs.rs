@@ -1372,12 +1372,16 @@ impl Server {
             if players.is_empty() {
                 continue;
             }
-            // Mob counts per category against the caps scaled by the spawnable area.
+            // Mob counts per category against the caps scaled by the spawnable area, and those
+            // near each player against the caps as they are (`LocalMobCapCalculator`): where
+            // every player near has enough mobs, no more spawn, however few others have.
             let mut counts = [0; CATEGORIES.len()];
+            let mut local = vec![[0; CATEGORIES.len()]; players.len()];
             for e in self.worlds[world].entities.values() {
                 if e.mob().is_some() && e.is_alive() {
                     if let Some(i) = CATEGORIES.iter().position(|(category, ..)| *category == e.info.category) {
                         counts[i] += 1;
+                        near_chunk(&players, e.chunk).for_each(|p| local[p][i] += 1);
                     }
                 }
             }
@@ -1396,6 +1400,8 @@ impl Server {
             if open.is_empty() {
                 continue;
             }
+            // The open categories each player has room for, a bit each.
+            let room: Vec<u8> = local.iter().map(|counts| open.iter().filter(|(i, _)| counts[*i] < CATEGORIES[*i].2).fold(0, |bits, (i, _)| bits | 1 << i)).collect();
             // In random order (`ServerChunkCache.tickChunks` shuffles them).
             rand::seq::SliceRandom::shuffle(chunks.as_mut_slice(), &mut rand::thread_rng());
             // Where mobs could spawn in each chunk: the search only reads the world, so many
@@ -1408,7 +1414,8 @@ impl Server {
                 let mut found = Vec::new();
                 let mut rng = rand::thread_rng();
                 for &(pos, chunk) in chunks {
-                    for &(i, _) in &open {
+                    let room = near_chunk(&players, pos).fold(0, |bits, p| bits | room[p]);
+                    for &(i, _) in open.iter().filter(|(i, _)| room & 1 << i != 0) {
                         let (category, key, ..) = CATEGORIES[i];
                         // Monsters are tried in half of the chunks.
                         if category == "MONSTER" && rng.gen_range(0..2) == 0 {
@@ -1416,23 +1423,25 @@ impl Server {
                         }
                         let spots = self.find_spawns(world, pos, chunk, category, key, &players, &mut rng);
                         if !spots.is_empty() {
-                            found.push((i, spots));
+                            found.push((i, pos, spots));
                         }
                     }
                 }
                 found
             };
-            let mut found: Vec<(usize, Vec<SpawnSpot>)> = {
+            let mut found: Vec<(usize, ChunkPos, Vec<SpawnSpot>)> = {
                 use rayon::prelude::*;
                 let found: Vec<Vec<_>> = self.tick_pool.install(|| chunks.par_chunks(64).map(search).collect());
                 found.into_iter().flatten().collect()
             };
             // (A stable sort: the chunks of a category stay in their order.)
-            found.sort_by_key(|(i, _)| *i);
-            for (i, spots) in found {
+            found.sort_by_key(|(i, ..)| *i);
+            for (i, pos, spots) in found {
                 let (_, cap) = open.iter().find(|(open, _)| *open == i).expect("only open categories are searched");
-                if counts[i] < *cap {
-                    counts[i] += self.spawn_found(world, spots);
+                if counts[i] < *cap && near_chunk(&players, pos).any(|p| local[p][i] < CATEGORIES[i].2) {
+                    let spawned = self.spawn_found(world, spots);
+                    counts[i] += spawned;
+                    near_chunk(&players, pos).for_each(|p| local[p][i] += spawned);
                 }
             }
         }
@@ -1779,6 +1788,13 @@ fn chunks_near(players: &[Vec3]) -> Vec<ChunkPos> {
         }
     }
     out
+}
+
+/// The players (by index) close enough to a chunk for mobs to spawn in it: within 128 blocks
+/// of its middle, seen from above (`ChunkMap.playerIsCloseEnoughForSpawning`).
+fn near_chunk(players: &[Vec3], chunk: ChunkPos) -> impl Iterator<Item = usize> + '_ {
+    let (x, z) = ((chunk.x * 16 + 8) as f64, (chunk.z * 16 + 8) as f64);
+    players.iter().enumerate().filter(move |(_, p)| (p.x - x).powi(2) + (p.z - z).powi(2) < 128.0 * 128.0).map(|(i, _)| i)
 }
 
 /// Whether a block is in a block tag.
