@@ -18,6 +18,7 @@ pub mod block_updates;
 pub mod borders;
 pub(crate) mod chat;
 pub mod commands;
+pub mod dialogs;
 mod handlers;
 mod join;
 mod combat;

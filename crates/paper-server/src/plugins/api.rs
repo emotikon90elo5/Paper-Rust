@@ -647,6 +647,7 @@ fn chunk_generated(server: &Server, world: usize, pos: crate::world::chunk::Chun
 /// Executes one API call from the plugin host.
 pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> {
     match method {
+        m if m.starts_with("dialog.") => crate::server::dialogs::api(server, method, args),
         // --- players ---
         // `Player.getStatistic`/`setStatistic`: a stat type and key.
         // Online or offline players (by uuid).

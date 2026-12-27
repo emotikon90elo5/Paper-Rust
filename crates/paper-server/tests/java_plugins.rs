@@ -3232,3 +3232,81 @@ fn a_second_sigterm_stops_a_server_whose_plugin_hangs() {
     assert!(dir.join("world/level.dat").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The plugin host setup with the test plugins in a fresh server.
+fn plugin_server(name: &str) -> Option<paper_server::RunningServer> {
+    let setup = setup()?;
+    let dir = std::env::temp_dir().join(format!("paper-rs-java-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plugins_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    for jar in &setup.plugins {
+        std::fs::copy(jar, plugins_dir.join(jar.file_name().unwrap())).unwrap();
+    }
+    Some(start_server_with_host(
+        |c| {
+            c.root = dir.clone();
+            c.paper.plugins.java = setup.java.clone();
+            c.paper.plugins.host_dir = setup.host_dir.display().to_string();
+            c.paper.plugins.plugins_dir = plugins_dir.display().to_string();
+            c.paper.plugins.jvm_args = vec!["-Xmx512M".into()];
+            c.paper.plugins.startup_timeout_seconds = 120;
+        },
+        paper_server::plugins::java_launcher(),
+    ))
+}
+
+#[test]
+fn plugins_show_dialogs_and_hear_their_clicks() {
+    use paper_nbt::Tag;
+    let Some(server) = plugin_server("dialogs") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(QUIET);
+    alice.clear_backlog();
+
+    alice.command("dialogtest show");
+    let play::ShowDialog::Inline(tag) = alice.expect::<play::ShowDialog>() else { panic!("an inline dialog") };
+    let form = tag.as_compound().unwrap();
+    assert_eq!(form.get("type").and_then(Tag::as_str), Some("minecraft:multi_action"));
+    assert_eq!(form.get("can_close_with_escape"), Some(&Tag::Byte(0)));
+    assert_eq!(form.get("after_action").and_then(Tag::as_str), Some("close"));
+    let Some(Tag::List(inputs)) = form.get("inputs") else { panic!("inputs: {tag}") };
+    assert_eq!(inputs.len(), 4);
+    let Some(Tag::List(body)) = form.get("body") else { panic!("body: {tag}") };
+    let item = body[1].as_compound().unwrap().get("item").and_then(Tag::as_compound).unwrap();
+    assert_eq!((item.get("id").and_then(Tag::as_str), item.get("count")), (Some("minecraft:diamond"), Some(&Tag::Int(2))));
+    let Some(Tag::List(actions)) = form.get("actions") else { panic!("actions: {tag}") };
+    let action = |i: usize| actions[i].as_compound().unwrap().get("action").and_then(Tag::as_compound).unwrap().clone();
+    // The additions arrive as a tag, not as the SNBT the plugin wrote.
+    assert_eq!(action(0).get("additions").and_then(Tag::as_compound).and_then(|c| c.get("source")).and_then(Tag::as_str), Some("form"));
+    let once = action(1).get("id").and_then(Tag::as_str).unwrap().to_owned();
+    assert!(once.starts_with("paper:click_callback/"), "{once}");
+    assert_eq!(action(2).get("type").and_then(Tag::as_str), Some("run_command"));
+    assert_eq!(action(2).get("command").and_then(Tag::as_str), Some("/dialogtest close"));
+    assert_eq!(action(3).get("type").and_then(Tag::as_str), Some("minecraft:dynamic/run_command"));
+
+    // A click with the inputs' values, as the client sends them.
+    let values = paper_nbt::parse_snbt(r#"{source:"form",name:"Bob",agree:1b,age:30.0f}"#).unwrap();
+    alice.send(&play::CustomClickAction { id: "test:form".into(), payload: Some(values.clone()) });
+    expect_line(&mut alice, "click test:form form Bob true 30.0");
+    alice.send(&play::CustomClickAction { id: "test:text".into(), payload: None });
+    expect_line(&mut alice, "click test:text without values");
+    // A callback with one use runs once.
+    alice.send(&play::CustomClickAction { id: once.clone(), payload: Some(values.clone()) });
+    expect_line(&mut alice, "callback Bob");
+    alice.send(&play::CustomClickAction { id: once, payload: Some(values) });
+    alice.command("dialogtest invalid");
+    assert_eq!(next_text(&mut alice), "refused");
+
+    alice.command("dialogtest registered");
+    let links = paper_data::synced::SYNCED_REGISTRIES.iter().find(|(r, _)| *r == "minecraft:dialog").unwrap().1.iter().position(|d| *d == "minecraft:server_links").unwrap();
+    assert_eq!(alice.expect::<play::ShowDialog>(), play::ShowDialog::Registered(links as i32));
+    alice.command("dialogtest list");
+    let play::ShowDialog::Inline(tag) = alice.expect::<play::ShowDialog>() else { panic!("an inline list") };
+    let Some(Tag::List(dialogs)) = tag.as_compound().unwrap().get("dialogs") else { panic!("dialogs: {tag}") };
+    assert_eq!(dialogs.len(), 2);
+    alice.command("dialogtest close");
+    alice.expect::<play::ClearDialog>();
+    server.stop();
+}

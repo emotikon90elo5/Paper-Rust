@@ -11,6 +11,8 @@
 
 pub mod mutf8;
 mod snbt;
+mod snbt_parse;
+pub use snbt_parse::parse_snbt;
 
 use indexmap::IndexMap;
 use std::fmt;

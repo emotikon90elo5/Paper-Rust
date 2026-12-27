@@ -265,6 +265,41 @@ packet! {
 }
 
 packet! {
+    ClearDialog = play::clientbound::CLEAR_DIALOG {}
+}
+
+/// Shows a dialog: one of the `minecraft:dialog` registry, or one sent along.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShowDialog {
+    /// Network id in the registry.
+    Registered(i32),
+    Inline(paper_nbt::Tag),
+}
+
+packet_id!(ShowDialog = play::clientbound::SHOW_DIALOG);
+
+impl Encode for ShowDialog {
+    fn encode(&self, w: &mut Vec<u8>) {
+        match self {
+            ShowDialog::Registered(id) => w.put_varint(id + 1),
+            ShowDialog::Inline(tag) => {
+                w.put_varint(0);
+                w.put_nbt(tag);
+            }
+        }
+    }
+}
+
+impl Decode for ShowDialog {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(match r.varint()? {
+            0 => ShowDialog::Inline(r.nbt()?.ok_or_else(|| crate::codec::DecodeError::Other("missing dialog".into()))?),
+            n => ShowDialog::Registered(n - 1),
+        })
+    }
+}
+
+packet! {
     ClearTitles = play::clientbound::CLEAR_TITLES {
         reset: bool,
     }

@@ -547,6 +547,13 @@ pub fn visible_plugin_commands(server: &mut Server, id: i32) -> Vec<String> {
     labels
 }
 
+/// `PlayerCustomClickEvent`. The clicks of `ClickCallback`s registered by the host go to it
+/// whether or not anything listens.
+pub fn on_custom_click(server: &mut Server, key: &str, args: Value) {
+    let event = if key.starts_with("paper:click_callback/") { "" } else { "PlayerCustomClickEvent" };
+    fire(server, event, "event.custom_click", args);
+}
+
 /// The client answered a resource pack offer (`PlayerResourcePackStatusEvent`).
 pub fn on_resource_pack_status(server: &mut Server, id: i32, pack: uuid::Uuid, status: i32) {
     let Some(player) = server.players.get(&id) else { return };
