@@ -444,12 +444,12 @@ impl Server {
         true
     }
 
-    /// The result was taken: uses up the inputs (`onTake`) and works out the next result.
-    /// Returns false if there was nothing to take.
-    pub(super) fn take_station_result(&mut self, id: i32, slots: &mut [Slot]) -> bool {
-        let Some((station, world, pos, _, choice)) = self.open_station(id) else { return false };
+    /// The result was taken, which left `slots` and `carried`: uses up the inputs (`onTake`)
+    /// and works out the next result. Returns false if there was nothing to take.
+    fn take_station_result(&mut self, id: i32, mut slots: Vec<Slot>, carried: Slot) -> bool {
+        let Some((station, world, pos, grid, choice)) = self.open_station(id) else { return false };
         let result_slot = station.result_slot();
-        let Some(taken) = slots[result_slot].0.clone() else { return false };
+        let Some(taken) = grid[result_slot].0.clone() else { return false };
         let shrink = |slot: &mut Slot| {
             if let Some(s) = slot.0.as_mut() {
                 s.count -= 1;
@@ -458,40 +458,11 @@ impl Server {
                 }
             }
         };
-        let at = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
         match station {
-            Station::Stonecutter => {
-                shrink(&mut slots[0]);
-                self.play_sound(world, at, "minecraft:ui.stonecutter.take_result", category::BLOCKS, 1.0, 1.0, None);
-            }
-            Station::Smithing => {
-                for slot in slots.iter_mut().take(3) {
-                    shrink(slot);
-                }
-                // `LevelEvent.SOUND_SMITHING_TABLE_USED`.
-                self.send_near(world, pos, 64.0, None, &play::LevelEvent { event: 1044, pos, data: 0, global: false });
-            }
-            Station::Grindstone => {
-                let xp = grind_experience(self, &slots[0]) + grind_experience(self, &slots[1]);
-                if xp > 0 {
-                    let half = (xp + 1) / 2;
-                    let amount = half + rand::thread_rng().gen_range(0..half.max(1));
-                    self.award_experience(world, at, amount);
-                }
-                slots[0] = Slot::EMPTY;
-                slots[1] = Slot::EMPTY;
-                self.send_near(world, pos, 64.0, None, &play::LevelEvent { event: 1042, pos, data: 0, global: false });
-            }
-            Station::Loom => {
-                shrink(&mut slots[0]);
-                shrink(&mut slots[1]);
-                self.play_sound(world, at, "minecraft:ui.loom.take_result", category::BLOCKS, 1.0, 1.0, None);
-            }
-        }
-        if matches!(station, Station::Stonecutter | Station::Smithing) {
-            if let Some(name) = items::get(taken.item as u32).map(|i| i.name) {
-                self.award_stat(id, "minecraft:crafted", name, taken.count);
-            }
+            Station::Stonecutter => shrink(&mut slots[0]),
+            Station::Smithing => slots.iter_mut().take(3).for_each(shrink),
+            Station::Grindstone => slots[..2].fill(Slot::EMPTY),
+            Station::Loom => slots.iter_mut().take(2).for_each(shrink),
         }
         // The next result, from what is left.
         let next_choice = match station {
@@ -499,62 +470,58 @@ impl Server {
             _ => choice,
         };
         slots[result_slot] = self.station_result(station, &slots[..result_slot + 1], next_choice);
-        if let Some(menu) = self.players.get_mut(&id).and_then(|p| p.open_menu.as_mut()) {
-            menu.station_choice = next_choice;
-            menu.craft_grid.clone_from_slice(&slots[..result_slot + 1]);
+        // Kept before plugins hear of anything (experience, statistics): they may close the
+        // window or make the player leave.
+        let kind = self.players.get(&id).and_then(|p| p.open_menu.as_ref()).map(|m| m.kind.clone());
+        self.store_menu_slots(id, kind.as_ref(), &slots);
+        if let Some(p) = self.players.get_mut(&id) {
+            p.carried = carried;
+            if let Some(menu) = p.open_menu.as_mut() {
+                menu.station_choice = next_choice;
+            }
+        }
+        let at = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
+        match station {
+            Station::Stonecutter => self.play_sound(world, at, "minecraft:ui.stonecutter.take_result", category::BLOCKS, 1.0, 1.0, None),
+            // `LevelEvent.SOUND_SMITHING_TABLE_USED`.
+            Station::Smithing => self.send_near(world, pos, 64.0, None, &play::LevelEvent { event: 1044, pos, data: 0, global: false }),
+            Station::Grindstone => {
+                let xp = grind_experience(self, &grid[0]) + grind_experience(self, &grid[1]);
+                if xp > 0 {
+                    let half = (xp + 1) / 2;
+                    let amount = half + rand::thread_rng().gen_range(0..half.max(1));
+                    self.award_experience(world, at, amount);
+                }
+                self.send_near(world, pos, 64.0, None, &play::LevelEvent { event: 1042, pos, data: 0, global: false });
+            }
+            Station::Loom => self.play_sound(world, at, "minecraft:ui.loom.take_result", category::BLOCKS, 1.0, 1.0, None),
+        }
+        if matches!(station, Station::Stonecutter | Station::Smithing) {
+            if let Some(name) = items::get(taken.item as u32).map(|i| i.name) {
+                self.award_stat(id, "minecraft:crafted", name, taken.count);
+            }
         }
         true
     }
 
     /// A click on a workstation's result: taken whole, one result at a time (shift-click
     /// takes as many as there are inputs for), as `ResultSlot.onTake` does.
-    pub(super) fn station_result_click(&mut self, id: i32, layout: &Layout, slots: &mut Vec<Slot>, carried: &mut Slot, mode: i32, button: i8) -> ClickResult {
+    pub(super) fn station_result_click(&mut self, id: i32, layout: &Layout, mode: i32, button: i8) -> ClickResult {
         let mut result = ClickResult::default();
-        let Some((station, ..)) = self.open_station(id) else { return result };
-        let result_slot = station.result_slot();
-        let Some(first) = slots[result_slot].0.clone() else { return result };
-        let player = layout.main.start..layout.hotbar.end;
-        match mode {
-            0 => {
-                let fits = match &carried.0 {
-                    None => true,
-                    Some(c) => same_item(c, &first) && c.count + first.count <= max_stack(c),
-                };
-                if fits && self.take_station_result(id, slots) {
-                    match &mut carried.0 {
-                        Some(c) => c.count += first.count,
-                        None => *carried = Slot(Some(first)),
-                    }
-                }
+        let mut first = None;
+        for _ in 0..if mode == 1 { 64 } else { 1 } {
+            let Some((station, ..)) = self.open_station(id) else { break };
+            let Some((_, mut slots)) = self.menu_slots(id) else { break };
+            let mut carried = self.players[&id].carried.clone();
+            let Some(out) = slots[station.result_slot()].0.clone() else { break };
+            if !same_item(&out, first.get_or_insert_with(|| out.clone())) {
+                break;
             }
-            1 => {
-                for _ in 0..64 {
-                    let Some(out) = slots[result_slot].0.clone() else { break };
-                    if !same_item(&out, &first) {
-                        break;
-                    }
-                    let mut trial = slots.clone();
-                    let mut moving = Slot(Some(out));
-                    let (mut no_carry, mut drag) = (Slot::EMPTY, super::menu::Drag::default());
-                    super::menu::Menu { layout, slots: &mut trial, carried: &mut no_carry, recipes: None, creative: false, drag: &mut drag }.move_into(&mut moving, player.clone(), true);
-                    if !moving.is_empty() || !self.take_station_result(id, slots) {
-                        break;
-                    }
-                    slots[player.clone()].clone_from_slice(&trial[player.clone()]);
-                }
+            let mut dropped = Vec::new();
+            if !super::menu::place_result(layout, &mut slots, &mut carried, &out, mode, button, &mut dropped) || !self.take_station_result(id, slots, carried) {
+                break;
             }
-            2 => {
-                let target = layout.hotbar.start + button as usize;
-                if (0..9).contains(&button) && slots[target].is_empty() && self.take_station_result(id, slots) {
-                    slots[target] = Slot(Some(first));
-                }
-            }
-            4 => {
-                if self.take_station_result(id, slots) {
-                    result.dropped.push(Slot(Some(first)));
-                }
-            }
-            _ => {}
+            result.dropped.append(&mut dropped);
         }
         result
     }

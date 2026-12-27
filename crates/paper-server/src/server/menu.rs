@@ -296,6 +296,34 @@ fn take(slot: &mut Slot, count: i32) -> Slot {
     Slot(Some(out))
 }
 
+/// Puts `out`, the whole result of a trade or workstation, where a click takes it: onto the
+/// cursor (mode 0), into the inventory (1), into an empty hotbar slot (2) or out of the window
+/// (4, into `dropped`). False, with nothing changed, if it has no room there.
+pub(super) fn place_result(layout: &Layout, slots: &mut Vec<Slot>, carried: &mut Slot, out: &ItemStack, mode: i32, button: i8, dropped: &mut Vec<Slot>) -> bool {
+    match mode {
+        0 => match &mut carried.0 {
+            None => *carried = Slot(Some(out.clone())),
+            Some(c) if same_item(c, out) && c.count + out.count <= max_stack(c) => c.count += out.count,
+            Some(_) => return false,
+        },
+        1 => {
+            let mut drag = Drag::default();
+            let mut menu = Menu { layout, slots, carried, recipes: None, creative: false, drag: &mut drag };
+            return menu.move_whole(&Slot(Some(out.clone())), layout.main.start..layout.hotbar.end, true);
+        }
+        2 => {
+            let target = layout.hotbar.start + button.max(0) as usize;
+            if !(0..9).contains(&button) || !slots[target].is_empty() {
+                return false;
+            }
+            slots[target] = Slot(Some(out.clone()));
+        }
+        4 if carried.is_empty() => dropped.push(Slot(Some(out.clone()))),
+        _ => return false,
+    }
+    true
+}
+
 impl Menu<'_> {
     fn may_place(&self, index: usize, item: &Slot) -> bool {
         let Some(stack) = item.0.as_ref() else { return true };
