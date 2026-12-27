@@ -1816,7 +1816,7 @@ public final class HostEvents {
                 viewer.sendMessage(rendered);
             }
         }
-        return Values.of("cancelled", false, "deliveries", deliveries);
+        return Values.of("cancelled", false, "message", net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(event.message()), "deliveries", deliveries);
     }
 
     private static SignedMessage signed(final Player player, final String message) {

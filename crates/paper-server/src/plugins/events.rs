@@ -706,47 +706,64 @@ pub fn on_game_mode_change(server: &mut Server, id: i32, mode: crate::config::Ga
     }
 }
 
-/// A player chatted. Plugins see the message asynchronously (as with Paper's
-/// `AsyncChatEvent`); the rendered lines come back per recipient and are delivered here.
-pub fn on_chat(server: &mut Server, id: i32, message: &str, default: Component) -> bool {
-    let Some(conn) = server.plugins.clone() else { return false };
-    if !server.plugin_events.contains("AsyncChatEvent") && !server.plugin_events.contains("AsyncPlayerChatEvent") {
+/// A player chatted. Java plugins see the message asynchronously (as with Paper's
+/// `AsyncChatEvent`), and Rust plugins once they decided, on the main thread; the rendered
+/// lines come back per recipient and are delivered here. `sender` is the player's name as
+/// chat shows it. Returns false if no plugin listens.
+pub fn on_chat(server: &mut Server, id: i32, message: &str, sender: Component) -> bool {
+    const BUKKIT: [&str; 2] = ["AsyncChatEvent", "AsyncPlayerChatEvent"];
+    let java = server.plugins.clone().filter(|_| BUKKIT.iter().any(|e| server.java_events.contains(*e)));
+    if java.is_none() && !server.native.listened().any(|e| e == "event.chat" || BUKKIT.contains(&e.as_str())) {
         return false;
     }
     let Some(uuid) = server.players.get(&id).map(|p| p.uuid().to_string()) else { return false };
-    flush_states(server);
+    let default = crate::server::chat::chat_line(&sender, message);
     let args = bmap! { "uuid" => uuid, "message" => message, "default" => component_value(&default) };
-    let fallback = default.clone();
-    conn.call_then("event.chat", args, move |server, result| match result {
-        Ok(result) => {
-            if result.bool("cancelled") == Some(true) {
-                return;
-            }
-            for entry in result.list("deliveries").unwrap_or(&[]) {
-                let Some(message) = component_from(entry.get("message")) else { continue };
-                match entry.str("viewer") {
-                    Some("console") => log::info!("{}", message.to_ansi()),
-                    Some(uuid) => {
-                        // Player chat only reaches clients that have chat fully enabled.
-                        let viewer = uuid.parse().ok().and_then(|u| server.by_uuid.get(&u).copied());
-                        if let Some(id) = viewer.filter(|id| server.players.get(id).is_some_and(|p| p.settings.chat_mode == 0)) {
-                            server.send_message(id, &message);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        Err(e) => {
-            log::error!("Chat event failed: {e}");
-            log::info!("{}", fallback.to_ansi());
-            let packet = paper_protocol::packets::play::SystemChat { content: fallback, overlay: false };
-            for player in server.players.values().filter(|p| p.settings.chat_mode == 0) {
-                player.conn.send(&packet);
-            }
-        }
+    let Some(conn) = java else {
+        finish_chat(server, args, sender, None);
+        return true;
+    };
+    flush_states(server);
+    conn.call_then("event.chat", args.clone(), move |server, result| {
+        let outcome = result.inspect_err(|e| log::error!("Chat event failed: {e}")).ok();
+        finish_chat(server, args, sender, outcome);
     });
     true
+}
+
+/// Gives a chat message to the Rust plugins, after Java plugins (`java`: what they decided,
+/// if any heard of it), and delivers what is left of it: the lines of `deliveries`, or the
+/// vanilla one for everyone.
+fn finish_chat(server: &mut Server, args: Value, sender: Component, java: Option<Value>) {
+    let before = java.clone().unwrap_or_else(|| args.clone());
+    let outcome = super::native::fire(server, "AsyncChatEvent", "event.chat", &args, java).unwrap_or_else(|| args.clone());
+    if outcome.bool("cancelled") == Some(true) {
+        return;
+    }
+    // A Rust plugin that changes the message has it shown the vanilla way, unless it changes
+    // the lines too.
+    let message = outcome.str("message").or(args.str("message")).unwrap_or_default();
+    let line = crate::server::chat::chat_line(&sender, message);
+    let changed = before.str("message") != outcome.str("message");
+    let Some(deliveries) = outcome.list("deliveries") else {
+        server.broadcast_chat(&line);
+        return;
+    };
+    let rendered = if changed && before.list("deliveries") == Some(deliveries) { Some(&line) } else { None };
+    for entry in deliveries {
+        let Some(message) = rendered.cloned().or_else(|| component_from(entry.get("message"))) else { continue };
+        match entry.str("viewer") {
+            Some("console") => log::info!("{}", message.to_ansi()),
+            Some(uuid) => {
+                // Player chat only reaches clients that have chat fully enabled.
+                let viewer = uuid.parse().ok().and_then(|u| server.by_uuid.get(&u).copied());
+                if let Some(id) = viewer.filter(|id| server.players.get(id).is_some_and(|p| p.settings.chat_mode == 0)) {
+                    server.send_message(id, &message);
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 /// A player is about to pick up an item entity (`PlayerAttemptPickupItemEvent`, then

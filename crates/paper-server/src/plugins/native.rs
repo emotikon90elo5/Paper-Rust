@@ -361,7 +361,7 @@ pub fn fire(server: &mut Server, event: &str, method: &str, args: &Value, java: 
         .list
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.enabled && !p.busy && (p.events.contains(method) || (!bukkit.is_empty() && p.events.contains(bukkit))))
+        .filter(|(_, p)| p.enabled && !p.busy && (p.events.contains(method) || (!bukkit.is_empty() && p.events.contains(bukkit)) || (method == "event.chat" && p.events.contains("AsyncPlayerChatEvent"))))
         .map(|(i, _)| i)
         .collect();
     if listeners.is_empty() {
@@ -369,6 +369,9 @@ pub fn fire(server: &mut Server, event: &str, method: &str, args: &Value, java: 
     }
     let mut result = java.unwrap_or_else(|| if args.as_map().is_some() { args.clone() } else { Value::map() });
     for index in listeners {
+        // `event.chat` stands for two Bukkit events: a plugin hears of the one it asked for.
+        let legacy_chat = method == "event.chat" && !server.native.list[index].events.contains(bukkit) && server.native.list[index].events.contains("AsyncPlayerChatEvent");
+        let bukkit = if legacy_chat { "AsyncPlayerChatEvent" } else { bukkit };
         let call = bmap! { "name" => method, "bukkit" => bukkit, "args" => args.clone(), "result" => result.clone(), "tick" => server.tick as i64 };
         match call_plugin(server, index, "plugin.event", &call) {
             Ok(answer) if answer.as_map().is_some() => result = answer,

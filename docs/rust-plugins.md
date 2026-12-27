@@ -124,6 +124,11 @@ Java plugins see an event first. Rust plugins then see it in load order:
 * `Event::set`, `Event::cancel` and `Event::set_cancelled` change the outcome. The last Rust
   plugin has the final word.
 
+Chat (`event.chat`, `AsyncChatEvent` or `AsyncPlayerChatEvent`) reaches Rust plugins on the
+main thread, after Java plugins have answered. Setting `message` shows the new text the
+vanilla way to those who were to see the message. Setting `deliveries` decides line by line
+who sees what; there are none to begin with if no Java plugin listens to chat.
+
 `Event::player` is the player the event is about, when there is one: the `uuid` of the
 arguments, or of their `player`.
 

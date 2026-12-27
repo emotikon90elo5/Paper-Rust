@@ -16,7 +16,7 @@
 
 pub mod block_updates;
 pub mod borders;
-mod chat;
+pub(crate) mod chat;
 pub mod commands;
 mod handlers;
 mod join;

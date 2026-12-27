@@ -14,6 +14,11 @@ fn normalize(message: &str) -> String {
     message.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The line vanilla shows for what a player said.
+pub(crate) fn chat_line(sender: &Component, message: &str) -> Component {
+    Component::translatable("chat.type.text", vec![sender.clone(), Component::text(message)])
+}
+
 impl Server {
     /// A chat message from a player (typed, or sent for them by a plugin).
     pub fn handle_player_chat(&mut self, id: i32, message: &str) {
@@ -33,14 +38,17 @@ impl Server {
         }
         let name = player.name().to_owned();
         let sender = player.chat_name().insertion(&name).click_suggest_command(&format!("/tell {name} "));
-        let line = Component::translatable("chat.type.text", vec![sender, Component::text(message.clone())]);
         // With chat listeners the plugins decide who sees what (AsyncChatEvent).
-        if crate::plugins::events::on_chat(self, id, &message, line.clone()) {
-            return;
+        if !crate::plugins::events::on_chat(self, id, &message, sender.clone()) {
+            self.broadcast_chat(&chat_line(&sender, &message));
         }
-        log::info!("<{name}> {message}");
+    }
+
+    /// Shows a line of player chat to everyone and logs it.
+    pub(crate) fn broadcast_chat(&self, line: &Component) {
+        log::info!("{}", line.to_ansi());
         // Player chat only reaches clients that have chat fully enabled.
-        let packet = play::SystemChat { content: line, overlay: false };
+        let packet = play::SystemChat { content: line.clone(), overlay: false };
         let payload = bytes::Bytes::from(paper_protocol::packets::encode_packet(&packet));
         for other in self.players.values().filter(|p| p.settings.chat_mode == 0) {
             other.conn.send_payload(payload.clone());

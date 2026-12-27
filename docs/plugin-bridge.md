@@ -304,7 +304,7 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.block_ignite` | `world`, `x`, `y`, `z`, `cause` (`IgniteCause`), and `entity` (a player, a lightning bolt, a fireball's shooter, what exploded) or `from` `[x, y, z]` (lava, a dispenser) | `cancelled` (`BlockIgniteEvent`; flint and steel still wears, a fire charge is still used up) |
 | `event.move` | `uuid`, `from`, `to` (`x y z yaw pitch`) | `cancelled`, or a changed `to` (with its `world`, the player's own if missing): a teleport with the cause `PLUGIN`, which fires `event.teleport` |
 | `event.game_mode_change` | `uuid`, `mode` | `cancelled` |
-| `event.chat` (async) | `uuid`, `message`, `default` | `cancelled`, `deliveries`: `[{viewer, message}]` rendered per viewer (`viewer` is a UUID or `console`) |
+| `event.chat` (async) | `uuid`, `message`, `default` | `cancelled`, `message` (plain text), `deliveries`: `[{viewer, message}]` rendered per viewer (`viewer` is a UUID or `console`) |
 | `event.server_list_ping` (async) | `address`, `motd`, `online`, `max`, `protocol`, `version` | the same fields as changed, `hide_players`, `sample`, `cancelled` |
 | `event.pre_login` (async) | `name`, `uuid`, `address` | `result` (`ALLOWED`, `KICK_BANNED`, ...), `message` |
 | `event.login` | `player` (a state for a player that has not joined yet), `address`, `hostname`, `result` (the server's own verdict: `ALLOWED`, `KICK_BANNED`, `KICK_WHITELIST`, `KICK_FULL`), `message` | `result`, `message` (`PlayerLoginEvent`; the host keeps the player and joins it as that object) |

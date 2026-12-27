@@ -78,6 +78,50 @@ fn next_text(client: &mut Client) -> String {
     client.expect::<play::SystemChat>().content.to_plain()
 }
 
+/// Hears chat under each of its names, as `event` says.
+#[derive(Default)]
+struct ChatPlugin<const LEGACY: bool>;
+
+impl<const LEGACY: bool> Plugin for ChatPlugin<LEGACY> {
+    fn info(&self) -> Info {
+        if LEGACY {
+            Info::new("LegacyChat", "0.1").listen("AsyncPlayerChatEvent")
+        } else {
+            Info::new("Chat", "0.1").listen("event.chat")
+        }
+    }
+
+    fn event(&mut self, server: &mut Server, event: &mut Event) {
+        let message = event.get("message").as_str().unwrap_or_default().to_owned();
+        if LEGACY {
+            assert!(event.is("AsyncPlayerChatEvent"));
+            event.player().unwrap().send_message(server, &format!("heard {message}"));
+        } else if message == "secret" {
+            event.cancel();
+        } else if message == "rude" {
+            event.set("message", "polite");
+        }
+    }
+}
+
+#[test]
+fn rust_plugins_hear_and_change_chat() {
+    let server = start_server_with_natives(|_| {}, vec![paper_plugin::entry::<ChatPlugin<false>>(), paper_plugin::entry::<ChatPlugin<true>>()]);
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(Duration::from_millis(300));
+    alice.clear_backlog();
+    alice.chat("hello");
+    assert_eq!(next_text(&mut alice), "heard hello");
+    assert_eq!(next_text(&mut alice), "<Alice> hello");
+    alice.chat("secret");
+    assert_eq!(next_text(&mut alice), "heard secret");
+    alice.chat("rude");
+    assert_eq!(next_text(&mut alice), "heard rude", "the cancelled message is not shown");
+    assert_eq!(next_text(&mut alice), "<Alice> polite");
+    server.stop();
+}
+
 #[test]
 fn a_linked_rust_plugin_hears_events_and_adds_commands() {
     let config = |c: &mut paper_server::config::Config| c.properties.gamemode = paper_server::config::GameMode::Creative;
