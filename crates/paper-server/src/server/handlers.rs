@@ -9,7 +9,7 @@ use paper_data::{blocks, items};
 use paper_protocol::codec::{BlockPos, Reader, VarInt};
 use paper_protocol::packets::play::{self, Serverbound};
 use paper_protocol::text::Component;
-use paper_protocol::types::Slot;
+use paper_protocol::types::{ItemStack, Slot};
 use std::time::Instant;
 
 /// Farthest block a player may interact with, measured from the eyes to the block centre.
@@ -64,6 +64,19 @@ fn wall_variant(block: &str) -> Option<&'static paper_data::BlockInfo> {
 /// Chooses the block state for a newly placed block from how it was placed. This covers
 /// the orientation rules builders rely on most (axes, stairs, slabs, wall attachments,
 /// signs); it is not the full vanilla placement logic.
+/// `BlockItem.updateBlockStateFromTag`: the properties named by the stack's `block_state`
+/// component, those the block has, with values it allows.
+fn with_block_state(mut state: u32, stack: &ItemStack) -> u32 {
+    let ty = paper_data::registries::id("minecraft:data_component_type", "minecraft:block_state").map(|t| t as i32);
+    let Some((_, data)) = stack.added.iter().find(|(t, _)| Some(*t) == ty) else { return state };
+    let mut r = Reader::new(data);
+    let Ok(properties) = r.list(64, |r| Ok((r.string(32767)?, r.string(32767)?))) else { return state };
+    for (name, value) in properties {
+        state = blocks::with_property(state, &name, &value).unwrap_or(state);
+    }
+    state
+}
+
 fn placement_state(block: &'static paper_data::BlockInfo, face: usize, cursor_y: f32, yaw: f32, pitch: f32) -> u32 {
     let name = block.name;
     let mut state = block.default_state;
@@ -665,6 +678,8 @@ impl Server {
         let state = placement_state(block, face, use_on.cursor_y, yaw, pitch);
         // Vanilla's placement rules (wire shapes, waterlogging, powered doors...) and survival.
         let Some(mut state) = self.placement_state(world, target, state, id, use_on) else { return false };
+        // Properties the item gives its block (its `block_state` component).
+        state = with_block_state(state, &stack);
         // A chest beside a single chest facing the same way joins it.
         let mut neighbour: Option<(BlockPos, u32)> = None;
         if !sneaking {
@@ -894,6 +909,23 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_items_block_state_component_shapes_the_placed_block() {
+        let stairs = blocks::by_name("minecraft:oak_stairs").unwrap();
+        let mut stack = ItemStack::new(items::id("minecraft:oak_stairs").unwrap() as i32, 1);
+        assert_eq!(with_block_state(stairs.default_state, &stack), stairs.default_state);
+        // `{half: "top", nonsense: "x", shape: "wrong"}`: only what the block has and allows.
+        let ty = paper_data::registries::id("minecraft:data_component_type", "minecraft:block_state").unwrap() as i32;
+        let mut data = vec![3];
+        for s in ["half", "top", "nonsense", "x", "shape", "wrong"] {
+            data.push(s.len() as u8);
+            data.extend_from_slice(s.as_bytes());
+        }
+        stack.added.push((ty, data));
+        let placed = with_block_state(stairs.default_state, &stack);
+        assert_eq!(placed, blocks::with_property(stairs.default_state, "half", "top").unwrap());
+    }
 
     #[test]
     fn facing_from_yaw() {

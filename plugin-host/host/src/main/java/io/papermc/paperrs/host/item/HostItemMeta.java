@@ -19,6 +19,8 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemRarity;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.MapMeta;
@@ -1258,6 +1260,165 @@ public final class HostItemMeta implements HostProxies.Backed {
             }
         }
         this.components.setRaw(MetaCodecs.BLOCK_STATE, properties.isEmpty() ? null : MetaCodecs.writeBlockState(properties));
+    }
+
+    // --- bundles and crossbows ------------------------------------------------------------------
+
+    private List<ItemStack> items(final String type) {
+        return List.copyOf(this.components.nestedItems(type));
+    }
+
+    /** Copies of {@code items}, each passing {@code check}; nothing is changed if one does not. */
+    private static List<HostItemStack> checked(final @Nullable List<ItemStack> items, final java.util.function.Consumer<ItemStack> check) {
+        final List<HostItemStack> out = new ArrayList<>();
+        if (items != null) {
+            for (final ItemStack item : items) {
+                check.accept(item);
+                out.add(HostItemStack.copyOf(item));
+            }
+        }
+        return out;
+    }
+
+    private void addItem(final String type, final ItemStack item, final java.util.function.Consumer<ItemStack> check) {
+        check.accept(item);
+        final List<HostItemStack> all = new ArrayList<>(this.components.nestedItems(type));
+        all.add(HostItemStack.copyOf(item));
+        this.components.setNestedItems(type, all);
+    }
+
+    private static void checkBundled(final @Nullable ItemStack item) {
+        if (item == null || item.isEmpty()) {
+            throw new IllegalArgumentException("item is null or air");
+        }
+    }
+
+    private static void checkProjectile(final @Nullable ItemStack item) {
+        if (item == null) {
+            throw new IllegalArgumentException("item cannot be null");
+        }
+        final Material material = item.getType();
+        if (item.isEmpty() || material != Material.FIREWORK_ROCKET && material != Material.ARROW && material != Material.SPECTRAL_ARROW
+            && material != Material.TIPPED_ARROW) {
+            throw new IllegalArgumentException("Item " + item + " is not an arrow or firework rocket");
+        }
+    }
+
+    public boolean hasItems() {
+        return !this.items(ItemComponents.BUNDLE_CONTENTS).isEmpty();
+    }
+
+    public List<ItemStack> getItems() {
+        return this.items(ItemComponents.BUNDLE_CONTENTS);
+    }
+
+    public void setItems(final @Nullable List<ItemStack> items) {
+        this.components.setNestedItems(ItemComponents.BUNDLE_CONTENTS, checked(items, HostItemMeta::checkBundled));
+    }
+
+    public void addItem(final ItemStack item) {
+        this.addItem(ItemComponents.BUNDLE_CONTENTS, item, HostItemMeta::checkBundled);
+    }
+
+    public boolean hasChargedProjectiles() {
+        return !this.items(ItemComponents.CHARGED_PROJECTILES).isEmpty();
+    }
+
+    public List<ItemStack> getChargedProjectiles() {
+        return this.items(ItemComponents.CHARGED_PROJECTILES);
+    }
+
+    public void setChargedProjectiles(final @Nullable List<ItemStack> projectiles) {
+        this.components.setNestedItems(ItemComponents.CHARGED_PROJECTILES, checked(projectiles, HostItemMeta::checkProjectile));
+    }
+
+    public void addChargedProjectile(final ItemStack item) {
+        this.addItem(ItemComponents.CHARGED_PROJECTILES, item, HostItemMeta::checkProjectile);
+    }
+
+    // --- armour trims -----------------------------------------------------------------------------
+
+    public boolean hasTrim() {
+        return this.components.has(MetaCodecs.TRIM);
+    }
+
+    public @Nullable ArmorTrim getTrim() {
+        final byte[] raw = this.components.raw(MetaCodecs.TRIM);
+        if (raw == null) {
+            return null;
+        }
+        final MetaCodecs.Trim trim = MetaCodecs.readTrim(raw);
+        final List<String> materials = registry("minecraft:trim_material");
+        final List<String> patterns = registry("minecraft:trim_pattern");
+        if (trim == null || trim.material() >= materials.size() || trim.pattern() >= patterns.size()) {
+            throw io.papermc.paperrs.host.Unsupported.feature("Armour trims with a material or pattern defined inline");
+        }
+        return new ArmorTrim(java.util.Objects.requireNonNull(org.bukkit.Registry.TRIM_MATERIAL.get(NamespacedKey.fromString(materials.get(trim.material())))),
+            java.util.Objects.requireNonNull(org.bukkit.Registry.TRIM_PATTERN.get(NamespacedKey.fromString(patterns.get(trim.pattern())))));
+    }
+
+    public void setTrim(final @Nullable ArmorTrim trim) {
+        if (trim == null) {
+            this.components.unset(MetaCodecs.TRIM);
+            return;
+        }
+        final int material = registry("minecraft:trim_material").indexOf(trim.getMaterial().getKey().toString());
+        final int pattern = registry("minecraft:trim_pattern").indexOf(trim.getPattern().getKey().toString());
+        if (material < 0 || pattern < 0) {
+            throw new IllegalArgumentException("Unknown armour trim " + trim.getMaterial().getKey() + " / " + trim.getPattern().getKey());
+        }
+        this.components.setRaw(MetaCodecs.TRIM, MetaCodecs.writeTrim(new MetaCodecs.Trim(material, pattern)));
+    }
+
+    // --- spawn eggs ----------------------------------------------------------------------------------
+
+    private MetaCodecs.@Nullable EntityData entityData() {
+        final byte[] raw = this.components.raw(MetaCodecs.ENTITY_DATA);
+        return raw == null ? null : MetaCodecs.readEntityData(raw);
+    }
+
+    /** As Paper: an egg's own type is its item, not its meta. */
+    public org.bukkit.entity.EntityType getSpawnedType() {
+        throw new UnsupportedOperationException("Must check item type to get spawned type");
+    }
+
+    public void setSpawnedType(final org.bukkit.entity.EntityType type) {
+        throw new UnsupportedOperationException("Must change item type to set spawned type");
+    }
+
+    public org.bukkit.entity.@Nullable EntityType getCustomSpawnedType() {
+        final MetaCodecs.EntityData data = this.entityData();
+        final List<String> types = registry("minecraft:entity_type");
+        return data == null || data.type() < 0 || data.type() >= types.size() ? null
+            : org.bukkit.Registry.ENTITY_TYPE.get(NamespacedKey.fromString(types.get(data.type())));
+    }
+
+    /** The entity's other data is kept; {@code null} removes it all, as it cannot be without a type. */
+    public void setCustomSpawnedType(final org.bukkit.entity.@Nullable EntityType type) {
+        if (type == null) {
+            this.components.unset(MetaCodecs.ENTITY_DATA);
+            return;
+        }
+        final int id = type == org.bukkit.entity.EntityType.UNKNOWN ? -1 : registry("minecraft:entity_type").indexOf(type.getKey().toString());
+        if (id < 0) {
+            throw new IllegalArgumentException("Cannot spawn " + type);
+        }
+        final MetaCodecs.EntityData old = this.entityData();
+        this.components.setRaw(MetaCodecs.ENTITY_DATA, MetaCodecs.writeEntityData(new MetaCodecs.EntityData(id, old == null ? new Nbt.Compound() : old.data())));
+    }
+
+    public org.bukkit.entity.@Nullable EntitySnapshot getSpawnedEntity() {
+        if (this.entityData() == null) {
+            return null;
+        }
+        throw io.papermc.paperrs.host.Unsupported.method("SpawnEggMeta#getSpawnedEntity (entity snapshots)");
+    }
+
+    public void setSpawnedEntity(final org.bukkit.entity.@Nullable EntitySnapshot snapshot) {
+        if (snapshot != null) {
+            throw io.papermc.paperrs.host.Unsupported.method("SpawnEggMeta#setSpawnedEntity (entity snapshots)");
+        }
+        this.components.unset(MetaCodecs.ENTITY_DATA);
     }
 
     // --- books ----------------------------------------------------------------------------------

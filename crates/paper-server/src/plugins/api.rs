@@ -359,7 +359,7 @@ pub fn item_value(slot: &Slot) -> Value {
                     out.set("book", book.value());
                 }
             }
-            _ => {}
+            _ => super::nested_items::describe(name, data, &mut out),
         }
         raw.push(Value::List(vec![(*ty).into(), Value::Bytes(data.clone())]));
     }
@@ -483,6 +483,7 @@ pub fn slot_from(value: &Value) -> Result<Slot> {
             added.insert(id, book.write());
         }
     }
+    super::nested_items::encode(value, &mut added)?;
     stack.added = added.into_iter().collect();
     if let Some(removed) = value.list("removed") {
         stack.removed.extend(removed.iter().filter_map(Value::as_i32));
@@ -1190,6 +1191,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             }
             applied.map(|n| Value::Int(n as i64))
         }
+        "world.can_survive" => Ok(super::block_support::can_survive(server, world_index(server, args)?, block_xyz(args)?, args.str("state").unwrap_or(""))?),
         "world.block_entity" => {
             // A block entity as saved (named NBT, with its id and position), or null.
             let world = world_index(server, args)?;

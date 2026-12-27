@@ -23,12 +23,14 @@
 
 pub mod api;
 pub mod attributes;
+mod block_support;
 pub mod bossbar;
 pub mod entity;
 pub mod events;
 pub mod inventory;
 pub mod merchant;
 pub mod native;
+mod nested_items;
 pub mod offline;
 pub mod player;
 pub mod scoreboard;

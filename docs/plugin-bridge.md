@@ -171,7 +171,10 @@ as JSON: `name` (custom name), `item_name`, `lore` (a list), and `book` for a wr
 content (`title`, `author`, `generation`, `pages` as JSON, `resolved`). When the host sends a
 stack back, these replace the raw bytes of the same component unless they encode the same
 text, so a stack that went through the host unchanged keeps its exact bytes and still stacks
-with its twins. The host decodes the other components it understands from the bytes
+with its twins. The items inside items come as item stacks of their own, `bundle` for a
+bundle's contents and `projectiles` for what a crossbow is loaded with, since their encoding
+has no lengths for the host to split it by; given by the host, they are encoded unless the
+component's bytes hold the same items. The host decodes the other components it understands from the bytes
 (enchantments, damage, unbreakable, custom model data, tooltip display, custom data and the
 persistent data container in it, profiles, potion contents, fireworks, banner patterns, block
 states, writable book pages, ...; see `MetaCodecs`) and passes unknown ones through untouched.
@@ -459,6 +462,7 @@ same name, which stay reachable as `minecraft:<name>`.
 | `world.chunk_snapshot` | `world`, `x`, `z` (answers `min_y`, `sections` (each `palette` and `indices` as `world.section`, `sky` and `block` light as a level or 2048 nibble bytes, and 64 `biomes` of its 4x4x4 cells), `heights` (the highest motion-blocking block of each column, z then x) and `time`: everything `Chunk#getChunkSnapshot` answers, in one call) |
 | `world.break_naturally` | `world`, `x`, `y`, `z`, `tool` (an item, or none), `effect`, `experience` (answers whether the block dropped anything) |
 | `world.block_drops` | `world`, `x`, `y`, `z`, `tool` (answers the items breaking the block would drop) |
+| `world.can_survive` | `world`, `x`, `y`, `z`, `state` (whether that block state may stand there, for `BlockData#isSupported`; null if the server does not have the block's rule as vanilla does) |
 | `world.tile_data` / `world.set_tile_data` | `world`, `x`, `y`, `z` (answers the block entity's `nbt` and `name`) / and `set` (tags as network NBT), `remove` (tag names), `name_changed`, `name` (JSON) |
 | `world.save` | `world`, `flush` |
 | `world.play_sound` | `world`, `x`, `y`, `z`, `sound`, `category`, `volume`, `pitch`, `seed` (players within 16 blocks, or 16 times a louder volume) |

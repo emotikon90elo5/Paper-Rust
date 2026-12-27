@@ -33,11 +33,24 @@ public final class HostData {
     public record ItemInfo(String name, int id, int maxStackSize, String block, int maxDamage) {
     }
 
+    /** A block sound type: volume, pitch and its five sound events. */
+    public record SoundInfo(float volume, float pitch, String breakSound, String stepSound, String placeSound, String hitSound, String fallSound) {
+    }
+
+    /** The states of a block with this property value, which sound unlike the rest. */
+    private record SoundException(String block, String property, String value, SoundInfo sound) {
+    }
+
     private static HostData instance;
 
     /** Registry id -> entry ids in network order, for built-in and synchronised registries. */
     private final Map<String, List<String>> registries = new HashMap<>();
     private final List<BlockInfo> blocks = new ArrayList<>();
+    /** By block id. */
+    private final List<SoundInfo> blockSounds = new ArrayList<>();
+    private final List<SoundException> soundExceptions = new ArrayList<>();
+    /** The blocks that cannot stay just anywhere. */
+    private final Set<String> needSupport = new java.util.HashSet<>();
     private final Map<String, BlockInfo> blocksByName = new HashMap<>();
     private final int[] stateToBlock;
     private final List<ItemInfo> items = new ArrayList<>();
@@ -98,6 +111,24 @@ public final class HostData {
                 this.stateToBlock[s] = info.id();
             }
         }
+
+        final JsonObject blockApi = read("paper-rs-data/block_api.json").getAsJsonObject();
+        final List<SoundInfo> soundTypes = new ArrayList<>();
+        for (JsonElement el : blockApi.getAsJsonArray("sound_types")) {
+            final JsonObject s = el.getAsJsonObject();
+            soundTypes.add(new SoundInfo(s.get("volume").getAsFloat(), s.get("pitch").getAsFloat(), s.get("break").getAsString(),
+                s.get("step").getAsString(), s.get("place").getAsString(), s.get("hit").getAsString(), s.get("fall").getAsString()));
+        }
+        for (JsonElement el : blockApi.getAsJsonArray("blocks")) {
+            this.blockSounds.add(soundTypes.get(el.getAsInt()));
+        }
+        for (JsonElement el : blockApi.getAsJsonArray("states")) {
+            final JsonObject s = el.getAsJsonObject();
+            this.soundExceptions.add(new SoundException(s.get("block").getAsString(), s.get("property").getAsString(), s.get("value").getAsString(),
+                soundTypes.get(s.get("type").getAsInt())));
+        }
+
+        this.needSupport.addAll(strings(blockApi.getAsJsonArray("need_support")));
 
         JsonObject itemComponents = read("paper-rs-data/item_components.json").getAsJsonObject().getAsJsonObject("items");
         for (JsonElement el : read("paper-rs-data/items.json").getAsJsonObject().getAsJsonArray("items")) {
@@ -190,6 +221,21 @@ public final class HostData {
     /** Entry ids of a registry ({@code minecraft:block}), or null if unknown. */
     public List<String> registry(String id) {
         return this.registries.get(id);
+    }
+
+    /** The sound type of a block's state with these property values. */
+    public SoundInfo sound(final BlockInfo block, final Map<String, String> values) {
+        for (final SoundException e : this.soundExceptions) {
+            if (e.block().equals(block.name()) && e.value().equals(values.get(e.property()))) {
+                return e.sound();
+            }
+        }
+        return this.blockSounds.get(block.id());
+    }
+
+    /** Whether a block has a rule about where it may stand (vanilla's {@code canSurvive}). */
+    public boolean needsSupport(final String block) {
+        return this.needSupport.contains(block);
     }
 
     public List<BlockInfo> blocks() {

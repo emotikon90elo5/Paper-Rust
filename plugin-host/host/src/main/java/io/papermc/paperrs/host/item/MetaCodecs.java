@@ -34,6 +34,9 @@ public final class MetaCodecs {
     public static final String MAP_COLOR = "minecraft:map_color";
     public static final String OMINOUS_BOTTLE_AMPLIFIER = "minecraft:ominous_bottle_amplifier";
 
+    public static final String TRIM = "minecraft:trim";
+    public static final String ENTITY_DATA = "minecraft:entity_data";
+
     private MetaCodecs() {
     }
 
@@ -324,6 +327,47 @@ public final class MetaCodecs {
             }
             out.varInt(layer.color());
         }
+        return out.toByteArray();
+    }
+
+    // --- armour trims and entity data -----------------------------------------------------------
+
+    /** An armour trim of registry entries: {@code minecraft:trim_material} and {@code trim_pattern} ids. */
+    public record Trim(int material, int pattern) {
+    }
+
+    /** The trim, or {@code null} if its material or pattern is defined inline. */
+    public static @Nullable Trim readTrim(final byte[] bytes) {
+        final In in = new In(bytes);
+        final int material = in.varInt();
+        if (material == 0) {
+            return null;
+        }
+        final int pattern = in.varInt();
+        return pattern == 0 ? null : new Trim(material - 1, pattern - 1);
+    }
+
+    public static byte[] writeTrim(final Trim trim) {
+        final Out out = new Out();
+        out.varInt(trim.material() + 1);
+        out.varInt(trim.pattern() + 1);
+        return out.toByteArray();
+    }
+
+    /** An entity's saved data: its {@code minecraft:entity_type} id, then the NBT without one. */
+    public record EntityData(int type, Nbt.Compound data) {
+    }
+
+    public static EntityData readEntityData(final byte[] bytes) {
+        final In in = new In(bytes);
+        final int type = in.varInt();
+        return new EntityData(type, Nbt.readCompound(java.util.Arrays.copyOfRange(bytes, in.position(), bytes.length)));
+    }
+
+    public static byte[] writeEntityData(final EntityData data) {
+        final Out out = new Out();
+        out.varInt(data.type());
+        out.raw(Nbt.writeCompound(data.data()));
         return out.toByteArray();
     }
 

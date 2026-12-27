@@ -268,7 +268,7 @@ impl Server {
         let merchant = mob.merchant.is_some();
         let name_tag = held.as_ref().is_some_and(|s| item_name(s) == "minecraft:name_tag");
         // A spawn egg of the mob's own kind makes a baby beside it (`spawnOffspringFromSpawnEgg`).
-        if let Some(stack) = held.as_ref().filter(|s| item_name(s).strip_suffix("_spawn_egg") == Some(name.as_str())) {
+        if let Some(stack) = held.as_ref().filter(|s| super::throwing::spawn_egg_entity(s) == Some(name.as_str())) {
             if self.spawn_offspring_from_egg(id, world, target, hand, stack) {
                 return;
             }

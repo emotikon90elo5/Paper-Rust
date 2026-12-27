@@ -150,10 +150,20 @@ pub fn slot(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
 
 /// An item template: item, count, then the component patch.
 pub fn template(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
-    item_id(ids, rw)?;
-    rw.varint()?;
-    patch(ids, rw, false)
+    // Templates hold components that hold templates; a client's creative items could nest
+    // them deep enough to exhaust the stack.
+    thread_local!(static DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
+    let depth = DEPTH.get();
+    if depth >= MAX_TEMPLATE_DEPTH {
+        bail!("items nested more than {MAX_TEMPLATE_DEPTH} deep");
+    }
+    DEPTH.set(depth + 1);
+    let walked = item_id(ids, rw).and_then(|()| rw.varint()).and_then(|_| patch(ids, rw, false));
+    DEPTH.set(depth);
+    walked
 }
+
+const MAX_TEMPLATE_DEPTH: u8 = 16;
 
 fn optional_template(ids: &dyn Ids, rw: &mut Rw<'_>) -> Result<()> {
     if rw.bool()? {
@@ -1033,6 +1043,49 @@ pub fn read_slot(r: &mut Reader<'_>) -> Result<Option<paper_protocol::types::Ite
         stack.removed.push(r.varint()?);
     }
     Ok(Some(stack))
+}
+
+/// Reads a list of 26.3 item templates (`bundle_contents`, `charged_projectiles`) into item
+/// stacks whose component values are their bytes. The whole of `data` must be the list.
+pub fn read_templates(data: &[u8]) -> Result<Vec<paper_protocol::types::ItemStack>> {
+    let mut r = Reader::new(data);
+    let n = r.len(256)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        // Walking it whole first checks the nesting depth.
+        let mut walk = Rw { r: r.clone(), w: Vec::new() };
+        template(&Same, &mut walk)?;
+        let item = r.varint()?;
+        let count = r.varint()?;
+        let added = r.len(256)?;
+        let removed = r.len(256)?;
+        let mut stack = paper_protocol::types::ItemStack::new(item, count);
+        for _ in 0..added {
+            let ty = r.varint()?;
+            let mut value = Rw { r: r.clone(), w: Vec::new() };
+            component(&Same, &mut value, ty)?;
+            r = value.r;
+            stack.added.push((ty, value.w));
+        }
+        for _ in 0..removed {
+            stack.removed.push(r.varint()?);
+        }
+        out.push(stack);
+    }
+    if !r.is_empty() {
+        bail!("bytes left after the items");
+    }
+    Ok(out)
+}
+
+/// The inverse of [`read_templates`].
+pub fn write_templates(stacks: &[paper_protocol::types::ItemStack]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.put_varint(stacks.len() as i32);
+    for stack in stacks {
+        stack.encode_template(&mut out);
+    }
+    out
 }
 
 #[cfg(test)]

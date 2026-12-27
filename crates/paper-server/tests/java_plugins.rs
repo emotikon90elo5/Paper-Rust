@@ -266,6 +266,52 @@ fn component_id(name: &str) -> i32 {
     paper_data::registries::id("minecraft:data_component_type", name).unwrap() as i32
 }
 
+/// `/apitest specialmetas` and `gamemetas`, and the game using the items they made. Alice's
+/// inventory is left as it was.
+fn special_item_metas(server: &paper_server::RunningServer, alice: &mut Client) {
+    use paper_protocol::types::{ItemStack, Slot};
+    let before = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory.clone()).unwrap();
+    alice.command("apitest specialmetas");
+    expect_line(alice, "specialmetas: ok");
+    let hotbar = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory[37..=41].to_vec()).unwrap();
+    let loaded = paper_server::server::crossbows::charged_projectiles(hotbar[1].0.as_ref().unwrap());
+    let spectral = paper_data::items::id("minecraft:spectral_arrow").unwrap() as i32;
+    assert_eq!(loaded, vec![Slot::of(spectral, 1)], "the server reads the plugin's crossbow");
+    let bundle = hotbar[0].0.as_ref().unwrap();
+    let (_, contents) = bundle.added.iter().find(|(t, _)| *t == component_id("minecraft:bundle_contents")).expect("the bundle's contents");
+    let inside = paper_compat::components::read_templates(contents).unwrap();
+    assert_eq!(inside.iter().map(|s| (s.item, s.count)).collect::<Vec<_>>(), [
+        (paper_data::items::id("minecraft:diamond").unwrap() as i32, 5),
+        (paper_data::items::id("minecraft:stick").unwrap() as i32, 1),
+    ]);
+    assert!(hotbar[2].0.as_ref().unwrap().added.iter().any(|(t, _)| *t == component_id("minecraft:trim")));
+
+    // A crossbow loaded and a plain egg, made by the server.
+    server
+        .handle
+        .run(|s| {
+            let id = s.player_by_name("Alice").unwrap().entity_id;
+            let mut crossbow = ItemStack::new(paper_data::items::id("minecraft:crossbow").unwrap() as i32, 1);
+            let arrow = ItemStack::new(paper_data::items::id("minecraft:arrow").unwrap() as i32, 1);
+            crossbow.added.push((component_id("minecraft:charged_projectiles"), paper_compat::components::write_templates(&[arrow])));
+            s.set_inventory_slot(id, 37, Slot(Some(crossbow)));
+            s.set_inventory_slot(id, 38, Slot::of(paper_data::items::id("minecraft:pig_spawn_egg").unwrap() as i32, 1));
+        })
+        .unwrap();
+    alice.command("apitest gamemetas");
+    expect_line(alice, "gamemetas: ok");
+
+    server
+        .handle
+        .run(move |s| {
+            let id = s.player_by_name("Alice").unwrap().entity_id;
+            for (slot, item) in before.iter().enumerate().take(42).skip(37) {
+                s.set_inventory_slot(id, slot, item.clone());
+            }
+        })
+        .unwrap();
+}
+
 /// The plugin API areas end to end with the test plugin's `/apitest`: item stacks and metas,
 /// inventories and their events, entities and their events, offline players, scoreboards,
 /// and `/reload`.
@@ -346,6 +392,10 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
             }
         })
         .unwrap();
+
+    // Bundles, crossbows, trims, block data and spawn eggs: the server reads what the
+    // plugin wrote, and the plugin what the server makes.
+    special_item_metas(&server, &mut alice);
 
     // Attributes of players and mobs.
     alice.command("apitest attributes");

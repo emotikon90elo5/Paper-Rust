@@ -1,6 +1,7 @@
 package io.papermc.paperrs.host.world;
 
 import io.papermc.paperrs.host.Unsupported;
+import io.papermc.paperrs.host.bridge.Values;
 import io.papermc.paperrs.host.data.HostData;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -21,13 +22,20 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import org.bukkit.Bukkit;
 import org.bukkit.Instrument;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Note;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockType;
 import org.bukkit.block.data.Bisected;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.structure.Mirror;
+import org.bukkit.block.structure.StructureRotation;
+import org.bukkit.craftbukkit.CraftServer;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -37,8 +45,9 @@ import org.jetbrains.annotations.Nullable;
  * {@code oak_stairs}, {@code Ageable} for {@code wheat}), and the interface's getters and
  * setters read and write the block's properties ({@code getAge} is {@code age},
  * {@code isInWall} is {@code in_wall}, {@code getHeight(BlockFace)} is the property named after
- * the face). Methods about the block rather than its properties (sound groups, placement
- * checks, ...) throw {@link Unsupported}.
+ * the face). Of the methods about the block rather than its properties, sound groups,
+ * turning, mirroring and, for some blocks, support are answered; the others (collision
+ * shapes, map colours, ...) throw {@link Unsupported}.
  */
 public final class HostBlockData {
     private final HostData.BlockInfo block;
@@ -381,6 +390,24 @@ public final class HostBlockData {
         return i;
     }
 
+    /**
+     * Whether the block may stand at a place. A block with no rule about that always may; for
+     * the others the server is asked, and it only knows some of the rules.
+     */
+    private boolean isSupported(final Location location, final Method method) {
+        Objects.requireNonNull(location, "location");
+        final World world = Objects.requireNonNull(location.getWorld(), "location has no world");
+        if (!HostData.get().needsSupport(this.block.name())) {
+            return true;
+        }
+        final Object answer = ((CraftServer) Bukkit.getServer()).call("world.can_survive", Values.of("world", world.getName(),
+            "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ(), "state", this.getAsString(false)));
+        if (answer instanceof Boolean supported) {
+            return supported;
+        }
+        throw Unsupported.method("BlockData#" + method.getName() + " (for " + this.block.name() + ")");
+    }
+
     /** Runs a {@code BlockData} method on this state; {@code self} is the proxy. */
     private Object invoke(final Object self, final Method method, final Object[] args) throws Throwable {
         final String name = method.getName();
@@ -432,6 +459,20 @@ public final class HostBlockData {
                         other.values.put(k, v);
                     }
                 });
+                return null;
+            }
+            case "isSupported" -> {
+                return this.isSupported(args[0] instanceof Block block ? block.getLocation() : (Location) args[0], method);
+            }
+            case "getSoundGroup" -> {
+                return HostSoundGroup.of(HostData.get().sound(this.block, this.values));
+            }
+            case "rotate" -> {
+                HostBlockTransforms.rotate(this.block.name(), this.values, Objects.requireNonNull((StructureRotation) args[0], "rotation"));
+                return null;
+            }
+            case "mirror" -> {
+                HostBlockTransforms.mirror(this.block.name(), this.values, Objects.requireNonNull((Mirror) args[0], "mirror"));
                 return null;
             }
             case "isOccluding" -> {

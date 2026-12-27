@@ -220,6 +220,14 @@ offers with a pattern item.
 python3 -I tools/datagen/item_providers.py /home/user/upstream/mcmeta/summary data/26.3
 ```
 
+### `block_api.json`
+
+Written by `block_api.py`, with the evaluator of `extract.py` (see its docstring):
+
+```sh
+python3 -I tools/datagen/block_api.py --jar /home/user/upstream/vanilla/jar/server.jar --data data/26.3
+```
+
 ## How the bytecode is analysed
 
 26.x jars are not obfuscated, but the registration code is no longer a flat list
