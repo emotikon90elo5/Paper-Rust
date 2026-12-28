@@ -155,6 +155,8 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "blockdata" -> this.blockData((Player) sender);
                 case "metas" -> this.metas((Player) sender);
                 case "specialmetas" -> this.specialMetas((Player) sender);
+                case "itemformat" -> this.itemFormat((Player) sender);
+                case "blockstates" -> this.blockStates((Player) sender);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1334,6 +1336,116 @@ final class ApiTests implements Listener, CommandExecutor {
         check(failures, inventory.getItem(5).getItemMeta() instanceof org.bukkit.inventory.meta.SpawnEggMeta m
             && m.getCustomSpawnedType() == org.bukkit.entity.EntityType.COW, "spawn egg " + inventory.getItem(5));
         report(player, "specialmetas", failures);
+    }
+
+    /** Vanilla's saved form of items: bytes, the map of {@code serialize} and configuration files. */
+    private void itemFormat(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack sword = ItemStack.of(Material.DIAMOND_SWORD);
+        sword.editMeta(meta -> {
+            meta.displayName(Component.text("Edge"));
+            meta.lore(List.of(Component.text("first"), Component.text("second")));
+            meta.addEnchant(org.bukkit.enchantments.Enchantment.SHARPNESS, 3, true);
+            meta.setUnbreakable(true);
+            meta.getPersistentDataContainer().set(new NamespacedKey("paper-rs-bukkit-test", "uses"), org.bukkit.persistence.PersistentDataType.INTEGER, 7);
+        });
+        final ItemStack inner = ItemStack.of(Material.DIAMOND, 5);
+        final ItemStack bundle = ItemStack.of(Material.BUNDLE);
+        bundle.editMeta(org.bukkit.inventory.meta.BundleMeta.class, meta -> { meta.addItem(sword.clone()); meta.addItem(inner); });
+
+        final Map<String, Object> map = sword.serialize();
+        check(failures, "minecraft:diamond_sword".equals(map.get("id")) && Integer.valueOf(1).equals(map.get("count"))
+            && Integer.valueOf(1).equals(map.get("schema_version")) && map.get("DataVersion") instanceof Integer, "keys " + map);
+        check(failures, map.get("components") instanceof Map<?, ?> components
+            && "{\"minecraft:sharpness\":3}".equals(components.get("minecraft:enchantments")) && "{}".equals(components.get("minecraft:unbreakable"))
+            && "{PublicBukkitValues:{\"paper-rs-bukkit-test:uses\":7}}".equals(components.get("minecraft:custom_data")), "components " + map.get("components"));
+        for (ItemStack item : List.of(sword, bundle, inner)) {
+            final ItemStack fromBytes = ItemStack.deserializeBytes(item.serializeAsBytes());
+            check(failures, fromBytes.equals(item), "bytes " + item + " " + fromBytes);
+            check(failures, ItemStack.deserialize(item.serialize()).equals(item), "map " + item);
+        }
+        final byte[] bytes = sword.serializeAsBytes();
+        check(failures, bytes[0] == 0x1f && bytes[1] == (byte) 0x8b, "gzip");
+
+        final ItemStack[] back = ItemStack.deserializeItemsFromBytes(ItemStack.serializeItemsAsBytes(List.of(sword, ItemStack.empty(), bundle)));
+        check(failures, back.length == 3 && back[0].equals(sword) && back[1].isEmpty() && back[2].equals(bundle), "items " + java.util.Arrays.toString(back));
+
+        final org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
+        yaml.set("item", bundle);
+        final String text = yaml.saveToString();
+        final org.bukkit.configuration.file.YamlConfiguration read = new org.bukkit.configuration.file.YamlConfiguration();
+        try {
+            read.loadFromString(text);
+        } catch (org.bukkit.configuration.InvalidConfigurationException e) {
+            failures.add(e.getMessage());
+        }
+        check(failures, bundle.equals(read.getItemStack("item")), "yaml " + text);
+
+        check(failures, "minecraft:air".equals(ItemStack.empty().serialize().get("id")) && ItemStack.deserialize(ItemStack.empty().serialize()).isEmpty(), "air");
+        try {
+            final Map<String, Object> newer = new java.util.LinkedHashMap<>(map);
+            newer.put("DataVersion", Integer.MAX_VALUE);
+            ItemStack.deserialize(newer);
+            failures.add("newer data version read");
+        } catch (RuntimeException expected) {
+            // refused
+        }
+        report(player, "itemformat", failures);
+    }
+
+    /** The block entities items hold ({@code BlockStateMeta}). */
+    private void blockStates(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack shulker = ItemStack.of(Material.RED_SHULKER_BOX);
+        shulker.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            check(failures, !meta.hasBlockState(), "new item has a state");
+            final org.bukkit.block.ShulkerBox box = (org.bukkit.block.ShulkerBox) meta.getBlockState();
+            check(failures, !box.isPlaced(), "placed");
+            box.getInventory().setItem(3, ItemStack.of(Material.DIAMOND, 4));
+            box.customName(Component.text("Loot"));
+            box.getPersistentDataContainer().set(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER, 2);
+            meta.setBlockState(box);
+        });
+        final ItemStack read = ItemStack.deserializeBytes(shulker.serializeAsBytes());
+        check(failures, read.equals(shulker), "bytes " + read);
+        if (read.getItemMeta() instanceof org.bukkit.inventory.meta.BlockStateMeta meta && meta.getBlockState() instanceof org.bukkit.block.ShulkerBox box) {
+            check(failures, meta.hasBlockState(), "has state");
+            check(failures, ItemStack.of(Material.DIAMOND, 4).equals(box.getInventory().getItem(3)) && box.getInventory().getItem(0) == null,
+                "contents " + java.util.Arrays.toString(box.getInventory().getContents()));
+            check(failures, Component.text("Loot").equals(box.customName()) && Component.text("Loot").equals(meta.displayName()), "name " + box.customName());
+            check(failures, Integer.valueOf(2).equals(box.getPersistentDataContainer().get(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER)), "pdc");
+            box.getInventory().clear();
+            meta.setBlockState(box);
+            check(failures, ((org.bukkit.block.ShulkerBox) meta.getBlockState()).getInventory().isEmpty(), "cleared contents");
+            meta.clearBlockState();
+            check(failures, !meta.hasBlockState(), "cleared");
+        } else {
+            failures.add("meta " + read.getItemMeta());
+        }
+
+        final ItemStack spawner = ItemStack.of(Material.SPAWNER);
+        spawner.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            final org.bukkit.block.CreatureSpawner state = (org.bukkit.block.CreatureSpawner) meta.getBlockState();
+            state.setSpawnedType(org.bukkit.entity.EntityType.BLAZE);
+            meta.setBlockState(state);
+        });
+        check(failures, ((org.bukkit.block.CreatureSpawner) ((org.bukkit.inventory.meta.BlockStateMeta) spawner.getItemMeta()).getBlockState()).getSpawnedType()
+            == org.bukkit.entity.EntityType.BLAZE, "spawner");
+        check(failures, ItemStack.deserialize(spawner.serialize()).equals(spawner), "spawner map " + spawner.serialize());
+
+        // A placed block's state goes into an item with what the block holds.
+        final org.bukkit.block.Block block = player.getWorld().getBlockAt(12, -60, 12);
+        final Material before = block.getType();
+        block.setType(Material.BARREL);
+        final org.bukkit.block.Barrel barrel = (org.bukkit.block.Barrel) block.getState();
+        barrel.getInventory().setItem(1, ItemStack.of(Material.APPLE, 2));
+        final ItemStack packed = ItemStack.of(Material.BARREL);
+        packed.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> meta.setBlockState(block.getState()));
+        barrel.getInventory().clear();
+        block.setType(before);
+        check(failures, ItemStack.of(Material.APPLE, 2).equals(((org.bukkit.block.Barrel) ((org.bukkit.inventory.meta.BlockStateMeta) packed.getItemMeta())
+            .getBlockState()).getInventory().getItem(1)), "packed barrel");
+        report(player, "blockstates", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

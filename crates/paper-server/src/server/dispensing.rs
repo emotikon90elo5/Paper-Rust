@@ -137,28 +137,52 @@ impl Server {
             })
     }
 
-    /// A shulker box was placed from `stack`: what the item holds (its contents, name and
-    /// loot table components) goes into the block entity.
+    /// A block with a block entity was placed from `stack`: what the item holds (the data,
+    /// contents, name and loot table components) goes into the block entity.
     pub(super) fn fill_placed_shulker(&mut self, world: usize, pos: BlockPos, stack: &ItemStack) {
-        if !items::get(stack.item as u32).is_some_and(|i| i.name.ends_with("shulker_box")) {
-            return;
-        }
+        let state = self.worlds[world].block_at(pos.x, pos.y, pos.z);
+        let Some(state) = state.filter(|s| blocks::flags(*s) & blocks::FLAG_BLOCK_ENTITY != 0) else { return };
+        let size = super::containers::storage_size(state);
         let component = |name: &str| {
             let ty = paper_data::registries::id("minecraft:data_component_type", name)? as i32;
             stack.added.iter().find(|(t, _)| *t == ty).map(|(_, data)| data.as_slice())
         };
-        if let Some(data) = component("minecraft:container") {
-            let items = container_contents(data);
+        if let Some(data) = component("minecraft:block_entity_data") {
+            self.apply_block_entity_data(world, pos, data);
+        }
+        if let Some(data) = component("minecraft:container").filter(|_| size > 0) {
+            let mut items = container_contents(data);
+            items.truncate(size);
             self.set_container_items(world, pos, &items);
         }
         let nbt = |name: &str| component(name).and_then(|data| Reader::new(data).nbt().ok().flatten());
         if let Some(name) = nbt("minecraft:custom_name") {
             self.set_block_entity_value(world, pos, "CustomName", name);
         }
-        if let Some(Tag::Compound(loot)) = nbt("minecraft:container_loot") {
+        if let Some(Tag::Compound(loot)) = nbt("minecraft:container_loot").filter(|_| size > 0) {
             if let Some(table) = loot.string("loot_table") {
                 self.set_block_entity_value(world, pos, "LootTable", Tag::String(table.to_owned()));
                 self.set_block_entity_value(world, pos, "LootTableSeed", Tag::Long(loot.i64("seed").unwrap_or(0)));
+            }
+        }
+    }
+
+    /// `minecraft:block_entity_data`: a block entity type, then its tags. As in vanilla,
+    /// the types only operators may set are left alone (anyone can be handed such an item);
+    /// plugins set those through the placed block's state.
+    fn apply_block_entity_data(&mut self, world: usize, pos: BlockPos, data: &[u8]) {
+        const OP_ONLY: [&str; 6] = ["command_block", "lectern", "sign", "hanging_sign", "mob_spawner", "trial_spawner"];
+        let mut r = Reader::new(data);
+        let Ok(ty) = r.varint() else { return };
+        let Some(name) = u32::try_from(ty).ok().and_then(|ty| paper_data::registries::name("minecraft:block_entity_type", ty)) else { return };
+        if OP_ONLY.contains(&name.trim_start_matches("minecraft:")) {
+            return;
+        }
+        let Ok(Some(Tag::Compound(tags))) = r.nbt() else { return };
+        for (key, value) in tags.iter() {
+            // The server keeps a container's items in its own form, from the component above.
+            if !matches!(key.as_str(), "id" | "x" | "y" | "z" | "Items") {
+                self.set_block_entity_value(world, pos, key, value.clone());
             }
         }
     }

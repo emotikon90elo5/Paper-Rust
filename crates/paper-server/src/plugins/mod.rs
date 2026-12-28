@@ -28,6 +28,7 @@ pub mod bossbar;
 pub mod entity;
 pub mod events;
 pub mod inventory;
+pub mod item_format;
 pub mod merchant;
 pub mod native;
 mod nested_items;
