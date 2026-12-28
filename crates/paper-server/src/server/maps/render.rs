@@ -200,7 +200,7 @@ pub fn draw(world: &World, map: &MapData, x: f64, z: f64, step: u32, ceiling: bo
 
 /// The sea and coasts of the biomes a fresh explorer map covers: `watery` says whether the
 /// biome at a block column is drawn as water.
-pub fn biome_preview(map: &mut MapData, watery: impl Fn(i32, i32) -> bool) {
+pub fn biome_preview(map: &mut MapData, mut watery: impl FnMut(i32, i32) -> bool) {
     let size = 1i32 << map.scale;
     let left = map.center_x / size - 64;
     let top = map.center_z / size - 64;

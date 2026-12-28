@@ -7,6 +7,7 @@
 //! and locking, and `explore` for explorer maps.
 
 pub mod data;
+pub mod explore;
 pub mod render;
 mod tables;
 pub(crate) use self::tables::to_be_scaled;
@@ -54,6 +55,8 @@ pub struct MapStore {
     last_id: Option<i32>,
     last_id_dirty: bool,
     pub widest: WidestMaps,
+    /// Structures being looked for, for explorer maps.
+    pub searches: explore::Searches,
 }
 
 fn load_file(path: &std::path::Path) -> Entry {

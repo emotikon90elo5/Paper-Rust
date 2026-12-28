@@ -77,11 +77,11 @@ pub enum MerchantRef {
 
 /// Vanilla's `LootTable.fill`: the loot goes into random empty slots, with stacks split up
 /// to spread over the free space. A non-zero `seed` makes the result repeatable.
-pub fn fill_with_loot(loot: &super::loot::LootTables, table: &str, seed: i64, items: &mut [Slot]) {
+pub fn fill_with_loot(loot: &super::loot::LootTables, table: &str, seed: i64, items: &mut [Slot], explorer: Option<&super::maps::explore::Explorer>) {
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     let mut rng = if seed == 0 { rand::rngs::StdRng::from_entropy() } else { rand::rngs::StdRng::seed_from_u64(seed as u64) };
-    let mut stacks: Vec<Slot> = loot.roll_with(table, &super::loot::LootContext::default(), &mut rng);
+    let mut stacks: Vec<Slot> = loot.roll_with(table, &super::loot::LootContext { explorer, ..Default::default() }, &mut rng);
     let mut free: Vec<usize> = (0..items.len()).filter(|i| items[*i].is_empty()).collect();
     free.shuffle(&mut rng);
     // `shuffleAndSplitItems`.
@@ -260,7 +260,9 @@ impl Server {
         nbt.remove("LootTable");
         nbt.remove("LootTableSeed");
         let mut items = self.container_items(world, pos);
-        fill_with_loot(&self.loot, &table, seed, &mut items);
+        let explorer = self.explorer(world, super::maps::explore::Owner::Block(world, pos), pos);
+        fill_with_loot(&self.loot, &table, seed, &mut items, Some(&explorer));
+        self.keep_explorer_maps_in(explorer, &mut items);
         self.set_container_items(world, pos, &items);
     }
 
@@ -304,7 +306,9 @@ impl Server {
         // A loot chest broken before anyone opened it drops its loot.
         if let Some(table) = nbt.string("LootTable") {
             let mut items = vec![Slot::EMPTY; storage_size(old).max(1)];
-            fill_with_loot(&self.loot, table, nbt.i64("LootTableSeed").unwrap_or(0), &mut items);
+            let explorer = self.explorer(world, super::maps::explore::Owner::Block(world, pos), pos);
+            fill_with_loot(&self.loot, table, nbt.i64("LootTableSeed").unwrap_or(0), &mut items, Some(&explorer));
+            self.keep_explorer_maps_in(explorer, &mut items);
             for stack in items.into_iter().filter(|s| !s.is_empty()) {
                 self.pop_resource(world, pos, stack);
             }
@@ -441,6 +445,11 @@ impl Server {
         };
         let title = custom_name.unwrap_or_else(|| Component::translatable(title, vec![]));
         if let MenuKind::Container { positions, .. } = &menu_kind {
+            // A treasure map's treasure is still being looked for: the chest stays shut
+            // for this click.
+            if !positions.iter().fold(true, |ready, p| self.explorer_loot_ready(world, *p) && ready) {
+                return true;
+            }
             for p in positions.clone() {
                 self.unpack_loot(world, p);
             }

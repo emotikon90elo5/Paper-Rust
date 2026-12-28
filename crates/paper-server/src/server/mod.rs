@@ -872,6 +872,7 @@ impl Server {
             self.spawn_for_chunk_generation(world, pos);
         }
         self.sculk_chunk_loaded(world, pos);
+        self.prepare_explorer_loot(world, pos);
         crate::plugins::events::on_chunk_load(self, world, pos, fresh);
         if fresh {
             crate::plugins::events::on_chunk_populate(self, world, pos);

@@ -188,7 +188,10 @@ impl Server {
         let Some(table) = chest.loot_table.take() else { return };
         let seed = std::mem::take(&mut chest.loot_seed);
         let mut items = std::mem::take(&mut chest.items);
-        super::containers::fill_with_loot(&self.loot, &table, seed, &mut items);
+        let at = self.worlds[world].entities.get(&id).map_or(Default::default(), |e| paper_protocol::codec::BlockPos::new(e.pos.x.floor() as i32, e.pos.y.floor() as i32, e.pos.z.floor() as i32));
+        let explorer = self.explorer(world, super::maps::explore::Owner::Entity(world, id), at);
+        super::containers::fill_with_loot(&self.loot, &table, seed, &mut items, Some(&explorer));
+        self.keep_explorer_maps_in(explorer, &mut items);
         if let Some(chest) = self.worlds[world].entities.get_mut(&id).and_then(|e| e.chest_mut()) {
             chest.items = items;
         }

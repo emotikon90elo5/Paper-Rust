@@ -385,3 +385,99 @@ fn maps_are_kept_in_vanillas_files() {
     server.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A vanilla world, for explorer maps: structures are found through its generator.
+fn vanilla_world() -> Option<RunningServer> {
+    std::env::var_os("PAPER_RS_VANILLA_JAR")?;
+    let server = start_server(|c| {
+        c.properties.gamemode = GameMode::Survival;
+        c.properties.level_seed = "7".into();
+        c.properties.view_distance = 3;
+        c.paper.world.generator = "vanilla".into();
+    });
+    server
+        .handle
+        .run(|s| s.set_game_rule(0, "spawn_mobs", paper_data::game_rules::Value::Bool(false)))
+        .unwrap();
+    Some(server)
+}
+
+#[test]
+fn treasure_maps_and_cartographers_point_at_structures() {
+    let Some(server) = vanilla_world() else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let id = alice.entity_id;
+    server.handle.run(move |s| s.players.get_mut(&id).unwrap().game_mode = GameMode::Creative).unwrap();
+    alice.find(TIMEOUT, |_: &play::LevelChunkWithLight| true).expect("a chunk");
+    let at = server.handle.run(move |s| { let l = s.players[&id].loc; BlockPos::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32) }).unwrap();
+
+    // A shipwreck's map chest: its map is of buried treasure.
+    let chest = BlockPos::new(at.x + 1, at.y, at.z);
+    set(&server, chest.x, chest.y, chest.z, "chest");
+    server
+        .handle
+        .run(move |s| {
+            let chunk = paper_server::world::chunk::ChunkPos::of_block(chest.x, chest.z);
+            let c = s.worlds[0].chunks.get_mut(&chunk).unwrap();
+            let nbt = c.block_entities.get_mut(&(chest.y, (chest.z & 15) as u8, (chest.x & 15) as u8)).unwrap();
+            nbt.insert("LootTable", Tag::String("minecraft:chests/shipwreck_map".into()));
+        })
+        .unwrap();
+    // The first click starts the search; the chest opens once it is done.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        alice.send(&use_on(chest, 1));
+        if alice.try_expect::<play::OpenScreen>(Duration::from_millis(200)).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the chest never opened");
+    }
+    let treasure = server
+        .handle
+        .run(move |s| {
+            let items = s.players[&id].open_menu.as_ref().map(|_| ()).and_then(|()| {
+                let c = s.block_entity_data(0, chest)?;
+                Some(c.list("Items")?.iter().filter_map(|t| t.as_compound().cloned()).collect::<Vec<_>>())
+            })?;
+            items.iter().find(|i| i.string("id") == Some("minecraft:buried_treasure_map")).cloned()
+        })
+        .unwrap()
+        .expect("a buried treasure map");
+    let components = treasure.compound("components").unwrap();
+    let map = components.i32("minecraft:map_id").unwrap();
+    assert!(map >= 0);
+    let target = components.compound("minecraft:map_decorations").unwrap().compound("+").unwrap().clone();
+    assert_eq!(target.string("type"), Some("minecraft:red_x"));
+    let (scale, unlimited, outline) = server.handle.run(move |s| { let m = s.maps.peek(map).unwrap(); (m.scale, m.unlimited_tracking, m.colors.iter().filter(|c| **c != 0).count()) }).unwrap();
+    assert_eq!((scale, unlimited), (1, true));
+    assert!(outline > 0, "coasts are drawn");
+
+    // A cartographer of level 2 levels up: its level 3 offers a monument or trial chambers map.
+    let villager = server
+        .handle
+        .run(move |s| {
+            let pos = paper_server::world::entity::Vec3::new(at.x as f64 - 1.5, at.y as f64, at.z as f64 + 0.5);
+            let v = s.spawn_mob(0, "minecraft:villager", pos, paper_server::server::mobs::SpawnReason::Command).unwrap();
+            let m = s.worlds[0].entities.get_mut(&v).unwrap().mob_mut().unwrap().merchant.as_deref_mut().unwrap();
+            m.profession = "minecraft:cartographer".into();
+            m.level = 2;
+            m.offers = Some(Vec::new());
+            (m.level_up_pending, m.level_up_timer) = (true, 1);
+            v
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let offer = loop {
+        let offers = server.handle.run(move |s| s.worlds[0].entities[&villager].mob().unwrap().merchant.as_deref().map(|m| (m.level, m.offers.clone().unwrap_or_default())).unwrap()).unwrap();
+        if offers.0 == 3 {
+            break offers.1.into_iter().find(|o| map_id(&o.result).is_some()).expect("an explorer map among the offers");
+        }
+        assert!(Instant::now() < deadline, "no level up");
+        alice.drain(Duration::from_millis(100));
+        alice.clear_backlog();
+    };
+    let number = map_id(&offer.result).unwrap();
+    assert!(number > map, "a map of its own");
+    server.handle.run(move |s| assert!(s.maps.peek(number).is_some())).unwrap();
+}
