@@ -269,6 +269,18 @@ fn fed_villagers_share_food_and_have_children() {
 }
 
 #[test]
+fn villagers_walk_to_food_lying_near() {
+    let server = server(3000);
+    let mut alice = join(&server);
+    let v = spawn(&server, "minecraft:villager", 3.5, 3.5);
+    let bread = item("minecraft:bread");
+    run(&server, move |s| s.spawn_item(0, Vec3::new(6.5, -60.0, 5.0), Slot::of(bread, 20), Vec3::ZERO, 0).unwrap());
+    // (Well under the time a stroll would take to pass it by chance.)
+    wait_until("the bread fetched", &mut alice, Duration::from_secs(10), || merchant(&server, v).is_some_and(|m| m.life.inventory.iter().map(|s| s.count).sum::<i32>() == 20));
+    server.stop();
+}
+
+#[test]
 fn frightened_villagers_call_one_iron_golem() {
     let server = server(3000);
     let mut alice = join(&server);

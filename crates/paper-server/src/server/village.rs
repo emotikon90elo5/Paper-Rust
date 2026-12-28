@@ -360,6 +360,9 @@ impl Server {
         if let Some(busy) = self.courting(world, id, age) {
             return busy;
         }
+        if self.fetch_food(world, id, age) {
+            return true;
+        }
         match now {
             Activity::Rest => self.go_to_bed(world, id, age),
             Activity::Work => self.farm(world, id, age),
@@ -634,6 +637,34 @@ impl Server {
             }
             self.broadcast_entity(world, id, bytes::Bytes::from(encode_packet(&packet)));
         }
+    }
+
+    /// `GoToWantedItem`: walks to food, seeds or crops lying within four blocks that it has room
+    /// for. What it cannot get to in five seconds it leaves for ten. Returns whether it goes.
+    fn fetch_food(&mut self, world: usize, id: i32, age: i64) -> bool {
+        let w = &self.worlds[world];
+        let (Some(e), Some(m)) = (w.entities.get(&id), merchant_of(w, id)) else { return false };
+        let until = m.life.fetch_until;
+        if !w.rules.bool("mob_griefing") || until.is_some_and(|t| age > t && age < t + 200) {
+            return false;
+        }
+        let area = e.bounding_box().inflate(4.0, 1.5, 4.0);
+        let wanted = w.entities_in(&area).into_iter().filter_map(|i| {
+            let item = w.entities.get(&i).filter(|i| !i.removed)?;
+            let EntityKind::Item { stack: Slot(Some(stack)), thrower, owner, .. } = &item.kind else { return None };
+            let allowed = *thrower != Some(e.uuid) && owner.is_none_or(|o| o == e.uuid) && wants_item(&m.profession, stack.item);
+            let max = super::entities::max_stack(stack);
+            let room = m.life.inventory.len() < Life::SLOTS || m.life.inventory.iter().any(|s| s.count < max && super::entities::same_item(s, stack));
+            (allowed && room).then_some(item.pos)
+        });
+        let Some(at) = wanted.min_by(|a, b| a.distance_squared(e.pos).total_cmp(&b.distance_squared(e.pos))) else { return false };
+        if until.is_none_or(|t| age > t) {
+            if let Some(m) = merchant_mut(&mut self.worlds[world], id) {
+                m.life.fetch_until = Some(age + 100);
+            }
+        }
+        self.walk(world, id, at);
+        true
     }
 
     /// A farmer at work makes bread of its wheat (`WorkAtComposter.makeBread`).

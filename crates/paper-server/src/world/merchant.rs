@@ -321,6 +321,8 @@ pub struct Life {
     pub farm: Option<BlockPos>,
     pub next_farm: i64,
     pub next_bed_search: i64,
+    /// Until when it goes after food lying about (it may be out of reach; then it rests).
+    pub fetch_until: Option<i64>,
     /// Whether it has something better to do than go to its workstation.
     pub busy: bool,
 }
