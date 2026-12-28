@@ -252,7 +252,7 @@ fn world_arg(server: &Server, args: &Value) -> Result<usize> {
     }
 }
 
-pub(super) fn vec_arg(args: &Value, x: &str, y: &str, z: &str) -> Option<Vec3> {
+pub(crate) fn vec_arg(args: &Value, x: &str, y: &str, z: &str) -> Option<Vec3> {
     Some(Vec3::new(args.f64(x)?, args.f64(y)?, args.f64(z)?))
 }
 
@@ -619,6 +619,11 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                 v => Some(target_id(server, v)),
             };
             let clear_target = args.bool("clear_target") == Some(true);
+            if let Some(target) = target {
+                server.mob_goals.set_target(id, target);
+            } else if clear_target {
+                server.mob_goals.set_target(id, None);
+            }
             if let Some(sitting) = args.bool("sitting") {
                 server.set_sitting(world, id, sitting);
             }

@@ -100,6 +100,7 @@ public final class Host implements Bridge.Handler {
                 this.shutdown();
                 yield null;
             }
+            case "mob.goals" -> this.server().getMobGoals().run(args);
             case "command.execute" -> Values.of("handled", this.commands.execute(this.server().senderFor(Values.str(args, "sender", "console")), Values.str(args, "command")));
             case "command.suggest" -> this.commands.suggest(this.server().senderFor(Values.str(args, "sender", "console")), Values.str(args, "text"));
             case "command.visible" -> {

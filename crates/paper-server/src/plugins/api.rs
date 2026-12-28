@@ -649,6 +649,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
     match method {
         m if m.starts_with("dialog.") => crate::server::dialogs::api(server, method, args),
         "registry.apply" => crate::server::custom_registries::api(server, args),
+        m if m.starts_with("mob.") => crate::server::mob_goals::api(server, method, args),
         // --- players ---
         // `Player.getStatistic`/`setStatistic`: a stat type and key.
         // Online or offline players (by uuid).

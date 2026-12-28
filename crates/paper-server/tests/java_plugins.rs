@@ -3364,3 +3364,57 @@ fn plugins_add_enchantments_and_dialogs_to_the_registries() {
     assert_eq!(paper_server::server::loot::enchantment_level(Some(&sword), "papertest:lifesteal"), 3);
     server.stop();
 }
+
+#[test]
+fn plugins_goals_take_over_mobs() {
+    let Some(server) = plugin_server("goals") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.find(TIMEOUT, |c: &play::LevelChunkWithLight| c.x == 0 && c.z == 0).expect("spawn chunk");
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    // Creative, so nothing goes for her until the test says so.
+    let alice_id = alice.entity_id;
+    server.handle.run(move |s| s.set_game_mode(alice_id, paper_server::config::GameMode::Creative)).unwrap();
+    let pos = |id: i32| server.handle.run(move |s| s.worlds[0].entities.get(&id).map(|e| (e.pos.x, e.pos.z, e.mob().and_then(|m| m.brain.target)))).unwrap().expect("the mob");
+    let ids = |line: String| line.split(' ').skip(1).map(|n| n.parse().unwrap()).collect::<Vec<i32>>();
+
+    // A goal walks a pig eight blocks along z, where it stays.
+    alice.command("goaltest walk");
+    let pig = ids(line_starting(&mut alice, "pig "))[0];
+    let start = pos(pig);
+    pause(&mut alice, Duration::from_millis(600));
+    // One with a higher priority takes MOVE: the pig stops where it is.
+    alice.command("goaltest hold");
+    pause(&mut alice, Duration::from_millis(500));
+    let held = pos(pig);
+    pause(&mut alice, Duration::from_secs(2));
+    assert!((pos(pig).1 - held.1).abs() < 0.3, "held: {held:?} {:?}", pos(pig));
+    alice.command("goaltest state");
+    expect_line(&mut alice, "goals 2 running hold starts 1 stops 1 ticked true vanilla refused");
+    alice.command("goaltest release");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while pos(pig).1 < start.1 + 7.0 {
+        assert!(std::time::Instant::now() < deadline, "the pig walks: {start:?} {:?}", pos(pig));
+        pause(&mut alice, Duration::from_millis(200));
+    }
+    alice.command("goaltest state");
+    expect_line(&mut alice, "goals 1 running walk starts 2 stops 1 ticked true vanilla refused");
+
+    // A husk without any goals neither picks a target nor moves; one whose goal holds TARGET
+    // keeps the plugin's target though a player is nearer.
+    alice.command("goaltest still");
+    let still = ids(line_starting(&mut alice, "husk "))[0];
+    alice.command("goaltest hunt");
+    let hunt = ids(line_starting(&mut alice, "hunt "));
+    let (hunter, cow) = (hunt[0], hunt[1]);
+    pause(&mut alice, Duration::from_millis(500));
+    let before = pos(still);
+    server.handle.run(move |s| s.set_game_mode(alice_id, paper_server::config::GameMode::Survival)).unwrap();
+    pause(&mut alice, Duration::from_secs(3));
+    let after = pos(still);
+    assert_eq!(after.2, None, "no target");
+    assert!((after.0 - before.0).abs() < 0.3 && (after.1 - before.1).abs() < 0.3, "stands: {before:?} {after:?}");
+    assert_eq!(pos(hunter).2, Some(cow));
+    server.stop();
+}

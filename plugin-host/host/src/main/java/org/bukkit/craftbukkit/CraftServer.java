@@ -984,6 +984,16 @@ public final class CraftServer extends AbstractServer {
         return this.console;
     }
 
+    private io.papermc.paperrs.host.entity.@Nullable HostMobGoals mobGoals;
+
+    @Override
+    public io.papermc.paperrs.host.entity.HostMobGoals getMobGoals() {
+        if (this.mobGoals == null) {
+            this.mobGoals = new io.papermc.paperrs.host.entity.HostMobGoals(this);
+        }
+        return this.mobGoals;
+    }
+
     @Override
     public boolean isPrimaryThread() {
         return this.bridge().isMainThread();

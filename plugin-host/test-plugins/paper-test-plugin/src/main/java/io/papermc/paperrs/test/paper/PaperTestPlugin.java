@@ -23,6 +23,7 @@ public final class PaperTestPlugin extends JavaPlugin implements Listener {
         this.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             event.registrar().register("dialogtest", dialogs);
             event.registrar().register("registrytest", new RegistryTest());
+            event.registrar().register("goaltest", new GoalTest());
             event.registrar().register("where", "Tells you where you are", new BasicCommand() {
                 @Override
                 public void execute(final CommandSourceStack source, final String[] args) {

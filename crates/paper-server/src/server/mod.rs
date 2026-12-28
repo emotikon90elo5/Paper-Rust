@@ -20,6 +20,7 @@ pub(crate) mod chat;
 pub mod commands;
 pub mod custom_registries;
 pub mod dialogs;
+pub mod mob_goals;
 mod handlers;
 mod join;
 mod combat;
@@ -326,6 +327,8 @@ pub struct Server {
     /// Vanilla's data files (loot tables, recipes, ...), when the server jar is available.
     pub vanilla: Option<Arc<crate::vanilla::VanillaData>>,
     pub loot: loot::LootTables,
+    /// Mobs plugins' goals and pathfinding steer.
+    pub mob_goals: mob_goals::MobGoals,
     /// What plugins added to the registries; set once.
     pub custom_registries: Option<custom_registries::Installed>,
     /// Villager and wandering trader trades from the vanilla data.
@@ -571,6 +574,7 @@ impl Server {
             io,
             loot: loot::LootTables::new(vanilla.clone()),
             custom_registries: None,
+            mob_goals: Default::default(),
             trades: villagers::Trades::new(vanilla.clone()),
             recipes: vanilla.as_ref().map(|v| Arc::new(recipes::Recipes::load(v))),
             damage_types: survival::load_damage_types(vanilla.as_deref()),

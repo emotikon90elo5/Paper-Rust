@@ -664,6 +664,10 @@ public final class HostEntity implements HostProxies.Backed {
 
     // mobs
 
+    public com.destroystokyo.paper.entity.Pathfinder getPathfinder() {
+        return new HostPathfinder(this.server, (org.bukkit.entity.Mob) this.self);
+    }
+
     public @Nullable LivingEntity getTarget() {
         final Object target = this.state().get("target");
         return target instanceof Map<?, ?> t && Entities.of(this.server, Values.map(t)) instanceof LivingEntity living ? living : null;
