@@ -2,8 +2,9 @@
 //! server models the data: position, rotation, dimension, game mode, health and food, the
 //! inventory and equipment, the selected slot and flight.
 //!
-//! Item components are kept in this server's wire form under `paper-rs:components`, because
-//! translating every component to its NBT form needs codecs this server does not have.
+//! Item components are kept in this server's wire form under `paper-rs:components`, which is
+//! quick to read (hoppers do so all the time). Items vanilla or Paper saved have theirs in
+//! `components` and are translated when read (`plugins::item_format`).
 
 use super::player::{Location, Player, HOTBAR_START, INVENTORY_SLOTS, OFFHAND_SLOT};
 use super::Server;
@@ -107,9 +108,30 @@ pub fn item_from_nbt(c: &Compound) -> Slot {
         }
     } else if let Some(components) = c.compound("components") {
         // Written by vanilla or Paper.
-        super::maps::item_components_from_nbt(&mut stack, components);
+        crate::plugins::item_format::read_saved_components(&mut stack, components);
+    } else if let Some(tag) = c.get("tag") {
+        // From before 1.20.5, whose format is not read.
+        crate::plugins::item_format::keep_unread(&mut stack, Compound::new().with("tag", tag.clone()));
     }
     Slot(Some(stack))
+}
+
+/// Rewrites the items of a block entity that vanilla or Paper saved in this server's form, so
+/// that they are translated once and not whenever a hopper looks at them.
+pub fn adopt_items(block_entity: &mut Compound) {
+    let foreign = |c: &Compound| c.compound("paper-rs:components").is_none() && (c.compound("components").is_some() || c.get("tag").is_some());
+    let Some(Tag::List(items)) = block_entity.get_mut("Items") else { return };
+    for entry in items {
+        let Tag::Compound(c) = entry else { continue };
+        if !foreign(c) {
+            continue;
+        }
+        let (Some(mut own), slot) = (item_to_nbt(&item_from_nbt(c)), c.get("Slot").cloned()) else { continue };
+        if let Some(slot) = slot {
+            own.insert("Slot", slot);
+        }
+        *c = own;
+    }
 }
 
 /// Window slot of a vanilla `Inventory` entry's `Slot` byte.
@@ -446,6 +468,50 @@ mod tests {
         assert_eq!(nbt.string("id"), Some("minecraft:stone"));
         assert_eq!(item_from_nbt(&nbt), slot);
         assert!(item_to_nbt(&Slot::EMPTY).is_none());
+    }
+
+    /// What `components` hold as vanilla writes them; also as 1.21.4 did, and what cannot
+    /// be read is not thrown away.
+    #[test]
+    fn items_saved_by_vanilla_keep_their_components() {
+        let int = |n| Tag::Int(n);
+        let text = |s: &str| Tag::String(s.to_owned());
+        let sword = |enchantments: Compound, name: &str| {
+            Compound::new().with("id", text("minecraft:diamond_sword")).with("count", int(1)).with(
+                "components",
+                Tag::Compound(Compound::new().with("minecraft:enchantments", Tag::Compound(enchantments)).with("minecraft:custom_name", text(name)).with("minecraft:damage", int(7))),
+            )
+        };
+        let sharpness = Compound::new().with("minecraft:sharpness", int(5));
+        let new = item_from_nbt(&sword(sharpness.clone(), "Biter"));
+        let old = item_from_nbt(&sword(Compound::new().with("levels", Tag::Compound(sharpness)), "\"Biter\""));
+        assert_eq!(new, old);
+        let stack = new.0.clone().unwrap();
+        let id = paper_data::synced::id("minecraft:enchantment", "minecraft:sharpness").unwrap();
+        assert_eq!(super::super::enchanting::read_enchantments(&stack, "minecraft:enchantments"), vec![(id, 5)]);
+        assert_eq!(stack.added.len(), 3);
+
+        // A box with the sword in it, in a chest, translated once and for all.
+        let inside = Compound::new().with("slot", int(4)).with("item", Tag::Compound(sword(Compound::new(), "Inner")));
+        let entry = Compound::new().with("Slot", Tag::Byte(2)).with("id", text("minecraft:shulker_box")).with("count", int(1)).with(
+            "components",
+            Tag::Compound(Compound::new().with("minecraft:container", Tag::List(vec![Tag::Compound(inside)])).with("minecraft:no_such_thing", int(3))),
+        );
+        let mut chest = Compound::new().with("Items", Tag::List(vec![Tag::Compound(entry.clone())]));
+        let before = item_from_nbt(&entry);
+        adopt_items(&mut chest);
+        let own = chest.list("Items").unwrap()[0].as_compound().unwrap();
+        assert_eq!(own.i32("Slot"), Some(2));
+        assert!(own.compound("paper-rs:components").is_some());
+        assert_eq!(item_from_nbt(own), before);
+        let held = super::super::shulkers::spilled_contents(&before.0.clone().unwrap());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0.as_ref().unwrap().item, stack.item);
+        // The unknown one is in the custom data.
+        let custom = component_id("minecraft:custom_data").unwrap();
+        let data = &before.0.unwrap().added.into_iter().find(|(t, _)| *t == custom).unwrap().1;
+        let kept = paper_nbt::read_network(&mut data.as_slice(), 1 << 16).unwrap().unwrap();
+        assert_eq!(kept.as_compound().unwrap().compound("paper-rs:unread").unwrap().i32("minecraft:no_such_thing"), Some(3));
     }
 
     #[test]

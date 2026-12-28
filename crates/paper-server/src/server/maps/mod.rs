@@ -241,18 +241,6 @@ pub(crate) fn item_components_to_nbt(stack: &ItemStack) -> Compound {
     out
 }
 
-/// Reads them back from an item vanilla or Paper saved.
-pub(crate) fn item_components_from_nbt(stack: &mut ItemStack, components: &Compound) {
-    if let Some(id) = components.i32("minecraft:map_id") {
-        set_map_id(stack, id);
-    }
-    if let Some(tag) = components.get(DECORATIONS) {
-        let mut data = Vec::new();
-        paper_nbt::write_network(&mut data, tag);
-        super::enchanting::set_component(stack, DECORATIONS, data);
-    }
-}
-
 /// The targets an explorer map carries (`map_decorations`): key, type, x, z, rotation.
 fn targets(stack: &ItemStack) -> Vec<(String, i32, f64, f64, f64)> {
     let Some(mut data) = component_data(stack, DECORATIONS) else { return Vec::new() };

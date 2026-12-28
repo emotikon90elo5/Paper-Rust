@@ -122,6 +122,70 @@ pub fn component_from_nbt(name: &str, nbt: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Where an item keeps, in its custom data, what could not be read of it.
+const UNREAD: &str = "paper-rs:unread";
+
+/// Reads the `components` of an item in a world vanilla or Paper saved into `stack`. Each is
+/// read by itself: one that cannot be read costs no other, and stays in the custom data.
+pub(crate) fn read_saved_components(stack: &mut ItemStack, components: &Compound) {
+    let ctx = Ctx::new(false);
+    let mut unread = Compound::new();
+    for (key, value) in components.iter() {
+        let (name, removal) = key.strip_prefix('!').map_or((key.as_str(), false), |k| (k, true));
+        let name = codec::qualified(name);
+        let read = || -> Result<(i32, Vec<u8>)> {
+            let id = codec::registry_id("minecraft:data_component_type", &name)?;
+            let mut data = Vec::new();
+            if !removal {
+                let kind = schema::component(&name).ok_or_else(|| anyhow!("no persistent form"))?;
+                kind.encode(&ctx, &modern(&name, value), &mut data)?;
+            }
+            Ok((id, data))
+        };
+        match read() {
+            Ok((id, _)) if removal => stack.removed.push(id),
+            Ok((id, data)) => stack.added.push((id, data)),
+            Err(e) => {
+                log::warn!("Could not read {name} of a saved {}: {e:#}; kept in its custom data", paper_data::items::get(stack.item as u32).map_or("item", |i| i.name));
+                unread.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    keep_unread(stack, unread);
+    stack.added.sort();
+    stack.removed.sort();
+}
+
+/// Keeps in the custom data of an item what of it this server cannot read.
+pub(crate) fn keep_unread(stack: &mut ItemStack, unread: Compound) {
+    let Some(ty) = paper_data::registries::id("minecraft:data_component_type", "minecraft:custom_data").map(|i| i as i32).filter(|_| !unread.is_empty()) else { return };
+    let at = stack.added.iter().position(|(t, _)| *t == ty);
+    let old = at.map(|at| stack.added.remove(at).1);
+    let mut custom = match old.map(|data| paper_nbt::read_network(&mut data.as_slice(), LIMIT)) {
+        Some(Ok(Some(Tag::Compound(custom)))) => custom,
+        _ => Compound::new(),
+    };
+    custom.insert(UNREAD, Tag::Compound(unread));
+    let mut data = Vec::new();
+    paper_nbt::write_network(&mut data, &Tag::Compound(custom));
+    stack.added.push((ty, data));
+}
+
+/// A component as 1.20.5 to 1.21.4 saved it, in today's form: enchantments had their levels
+/// in a field of their own, and texts were JSON.
+fn modern(name: &str, value: &Tag) -> Tag {
+    let text = |t: &Tag| match t {
+        Tag::String(s) if s.starts_with(['{', '[', '"']) => paper_protocol::text::Component::from_json_str(s).map_or_else(|_| t.clone(), |c| c.to_nbt()),
+        other => other.clone(),
+    };
+    match (name, value) {
+        ("minecraft:enchantments" | "minecraft:stored_enchantments", Tag::Compound(c)) => c.get("levels").unwrap_or(value).clone(),
+        ("minecraft:custom_name" | "minecraft:item_name", t) => text(t),
+        ("minecraft:lore", Tag::List(lines)) => codec::list_tag(codec::elements(&Tag::List(lines.clone())).unwrap_or_default().iter().map(text).collect()),
+        _ => value.clone(),
+    }
+}
+
 /// The plugin host's `item.*` calls.
 pub(super) fn handle(method: &str, args: &Value) -> Result<Value> {
     let bytes = |key: &str| args.get(key).as_bytes().ok_or_else(|| anyhow!("missing {key}"));

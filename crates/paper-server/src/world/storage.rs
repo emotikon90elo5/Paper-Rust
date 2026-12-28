@@ -806,6 +806,7 @@ pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, ha
         for key in ["x", "y", "z"] {
             data.remove(key);
         }
+        crate::server::playerdata::adopt_items(&mut data);
         chunk.block_entities.insert((y, (z & 15) as u8, (x & 15) as u8), data);
     }
     let saved_ticks = SavedTicks {
