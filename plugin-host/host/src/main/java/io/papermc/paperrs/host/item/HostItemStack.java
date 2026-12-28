@@ -8,9 +8,6 @@ import io.papermc.paperrs.host.Unsupported;
 import io.papermc.paperrs.host.bridge.Codec;
 import io.papermc.paperrs.host.bridge.Values;
 import io.papermc.paperrs.host.data.HostData;
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
-import java.io.IOException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +31,7 @@ import org.jetbrains.annotations.Nullable;
  * {@code CraftItemStack}): an item type, a count and the data component patch. Plain
  * {@code new ItemStack(...)} objects delegate to one of these.
  */
+@org.bukkit.configuration.serialization.DelegateDeserialization(ItemStack.class)
 public final class HostItemStack extends ItemStack {
     private static final byte[] BYTES_MAGIC = {'P', 'R', 'S', 1};
 
@@ -444,61 +442,36 @@ public final class HostItemStack extends ItemStack {
 
     // --- serialisation ----------------------------------------------------------------------
 
-    /**
-     * Paper writes the components in their vanilla form here. Paper-RS stores its own bridge
-     * form under {@code paper-rs:components}, which {@link #deserialize(Map)} reads back.
-     */
+    /** Paper's form: the components in vanilla's saved form, as SNBT text. */
     @Override
     public Map<String, Object> serialize() {
-        final Map<String, Object> out = new LinkedHashMap<>();
-        out.put("DataVersion", io.papermc.paperrs.host.HostVersions.DATA_VERSION);
-        out.put("id", this.type.getKey().toString());
-        out.put("count", this.amount);
-        final Map<String, Object> value = new LinkedHashMap<>();
-        this.components.toValue(value);
-        if (!value.isEmpty()) {
-            out.put("paper-rs:components", Base64.getEncoder().encodeToString(Codec.encodeValue(value)));
-        }
-        out.put("schema_version", 1);
-        return out;
+        return ItemSerialization.toMap(this);
     }
 
-    /** The inverse of {@link #serialize()}; vanilla component maps from Paper are not read. */
+    /** The inverse of {@link #serialize()}; maps written before it took Paper's form are read too. */
     public static ItemStack deserialize(final Map<String, Object> args) {
-        final Material type = Material.matchMaterial(String.valueOf(args.get("id")));
-        if (type == null || type.isAir()) {
-            return empty();
-        }
-        final int count = args.get("count") instanceof Number n ? n.intValue() : 1;
-        ItemComponents components = new ItemComponents();
         if (args.get("paper-rs:components") instanceof String encoded) {
-            components = ItemComponents.fromValue(Values.map(Codec.decodeValue(Base64.getDecoder().decode(encoded))));
-        } else if (args.containsKey("components")) {
-            java.util.logging.Logger.getLogger("Paper-RS").warning("Item components serialized by Paper are not supported by Paper-RS yet; reading "
-                + type.getKey() + " without them");
+            final Material type = Material.matchMaterial(String.valueOf(args.get("id")));
+            if (type == null || type.isAir()) {
+                return empty();
+            }
+            final int count = args.get("count") instanceof Number n ? n.intValue() : 1;
+            return new HostItemStack(type, count, ItemComponents.fromValue(Values.map(Codec.decodeValue(Base64.getDecoder().decode(encoded)))));
         }
-        return new HostItemStack(type, count, components);
+        return ItemSerialization.fromMap(args);
     }
 
     @Override
     public byte[] serializeAsBytes() {
-        final byte[] value = Codec.encodeValue(toValue(this));
-        final byte[] out = new byte[BYTES_MAGIC.length + value.length];
-        System.arraycopy(BYTES_MAGIC, 0, out, 0, BYTES_MAGIC.length);
-        System.arraycopy(value, 0, out, BYTES_MAGIC.length, value.length);
-        return out;
+        return ItemSerialization.toBytes(this);
     }
 
-    /** The inverse of {@link #serializeAsBytes()}. */
+    /** The inverse of {@link #serializeAsBytes()}; bytes in Paper-RS's earlier form are read too. */
     public static ItemStack deserializeBytes(final byte[] bytes) {
-        for (int i = 0; i < BYTES_MAGIC.length; i++) {
-            if (bytes.length <= i || bytes[i] != BYTES_MAGIC[i]) {
-                throw Unsupported.feature("Reading item stacks serialized by Paper (only Paper-RS's own form is understood)");
-            }
+        if (bytes.length < BYTES_MAGIC.length || !java.util.Arrays.equals(bytes, 0, BYTES_MAGIC.length, BYTES_MAGIC, 0, BYTES_MAGIC.length)) {
+            return ItemSerialization.fromBytes(bytes);
         }
-        final byte[] value = new byte[bytes.length - BYTES_MAGIC.length];
-        System.arraycopy(bytes, BYTES_MAGIC.length, value, 0, value.length);
-        return fromValue(Codec.decodeValue(value));
+        return fromValue(Codec.decodeValue(java.util.Arrays.copyOfRange(bytes, BYTES_MAGIC.length, bytes.length)));
     }
 
     // --- identity -----------------------------------------------------------------------------

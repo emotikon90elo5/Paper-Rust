@@ -28,12 +28,14 @@ pub mod bossbar;
 pub mod entity;
 pub mod events;
 pub mod inventory;
+pub mod item_format;
 pub mod merchant;
 pub mod native;
 mod nested_items;
 pub mod offline;
 pub mod player;
 pub mod scoreboard;
+pub mod workstation_views;
 
 use crate::config::{Config, OnHostCrash};
 use crate::server::{MainTask, Server};
@@ -111,6 +113,8 @@ pub struct PluginData {
     /// Merchants plugins made (`Server.createMerchant`), by id.
     pub merchants: HashMap<u64, merchant::CustomMerchant>,
     pub next_merchant: u64,
+    /// The offers of each player's open enchanting table (by window id), as plugins left them.
+    pub enchant_offers: HashMap<i32, (i32, workstation_views::Offers)>,
 }
 
 /// A loaded plugin, as reported by the host.

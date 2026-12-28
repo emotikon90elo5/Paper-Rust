@@ -155,6 +155,13 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "blockdata" -> this.blockData((Player) sender);
                 case "metas" -> this.metas((Player) sender);
                 case "specialmetas" -> this.specialMetas((Player) sender);
+                case "itemformat" -> this.itemFormat((Player) sender);
+                case "blockstates" -> this.blockStates((Player) sender);
+                case "componentforms" -> this.dataComponents((Player) sender);
+                case "anvil" -> this.anvil((Player) sender);
+                case "enchanting" -> this.enchanting((Player) sender);
+                case "enchanted" -> this.enchanted((Player) sender);
+                case "shulker" -> this.shulker((Player) sender, args);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1334,6 +1341,289 @@ final class ApiTests implements Listener, CommandExecutor {
         check(failures, inventory.getItem(5).getItemMeta() instanceof org.bukkit.inventory.meta.SpawnEggMeta m
             && m.getCustomSpawnedType() == org.bukkit.entity.EntityType.COW, "spawn egg " + inventory.getItem(5));
         report(player, "specialmetas", failures);
+    }
+
+    /** Vanilla's saved form of items: bytes, the map of {@code serialize} and configuration files. */
+    private void itemFormat(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack sword = ItemStack.of(Material.DIAMOND_SWORD);
+        sword.editMeta(meta -> {
+            meta.displayName(Component.text("Edge"));
+            meta.lore(List.of(Component.text("first"), Component.text("second")));
+            meta.addEnchant(org.bukkit.enchantments.Enchantment.SHARPNESS, 3, true);
+            meta.setUnbreakable(true);
+            meta.getPersistentDataContainer().set(new NamespacedKey("paper-rs-bukkit-test", "uses"), org.bukkit.persistence.PersistentDataType.INTEGER, 7);
+        });
+        final ItemStack inner = ItemStack.of(Material.DIAMOND, 5);
+        final ItemStack bundle = ItemStack.of(Material.BUNDLE);
+        bundle.editMeta(org.bukkit.inventory.meta.BundleMeta.class, meta -> { meta.addItem(sword.clone()); meta.addItem(inner); });
+
+        final Map<String, Object> map = sword.serialize();
+        check(failures, "minecraft:diamond_sword".equals(map.get("id")) && Integer.valueOf(1).equals(map.get("count"))
+            && Integer.valueOf(1).equals(map.get("schema_version")) && map.get("DataVersion") instanceof Integer, "keys " + map);
+        check(failures, map.get("components") instanceof Map<?, ?> components
+            && "{\"minecraft:sharpness\":3}".equals(components.get("minecraft:enchantments")) && "{}".equals(components.get("minecraft:unbreakable"))
+            && "{PublicBukkitValues:{\"paper-rs-bukkit-test:uses\":7}}".equals(components.get("minecraft:custom_data")), "components " + map.get("components"));
+        for (ItemStack item : List.of(sword, bundle, inner)) {
+            final ItemStack fromBytes = ItemStack.deserializeBytes(item.serializeAsBytes());
+            check(failures, fromBytes.equals(item), "bytes " + item + " " + fromBytes);
+            check(failures, ItemStack.deserialize(item.serialize()).equals(item), "map " + item);
+        }
+        final byte[] bytes = sword.serializeAsBytes();
+        check(failures, bytes[0] == 0x1f && bytes[1] == (byte) 0x8b, "gzip");
+
+        final ItemStack[] back = ItemStack.deserializeItemsFromBytes(ItemStack.serializeItemsAsBytes(List.of(sword, ItemStack.empty(), bundle)));
+        check(failures, back.length == 3 && back[0].equals(sword) && back[1].isEmpty() && back[2].equals(bundle), "items " + java.util.Arrays.toString(back));
+
+        final org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
+        yaml.set("item", bundle);
+        final String text = yaml.saveToString();
+        final org.bukkit.configuration.file.YamlConfiguration read = new org.bukkit.configuration.file.YamlConfiguration();
+        try {
+            read.loadFromString(text);
+        } catch (org.bukkit.configuration.InvalidConfigurationException e) {
+            failures.add(e.getMessage());
+        }
+        check(failures, bundle.equals(read.getItemStack("item")), "yaml " + text);
+
+        check(failures, "minecraft:air".equals(ItemStack.empty().serialize().get("id")) && ItemStack.deserialize(ItemStack.empty().serialize()).isEmpty(), "air");
+        try {
+            final Map<String, Object> newer = new java.util.LinkedHashMap<>(map);
+            newer.put("DataVersion", Integer.MAX_VALUE);
+            ItemStack.deserialize(newer);
+            failures.add("newer data version read");
+        } catch (RuntimeException expected) {
+            // refused
+        }
+        report(player, "itemformat", failures);
+    }
+
+    /** The block entities items hold ({@code BlockStateMeta}). */
+    private void blockStates(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack shulker = ItemStack.of(Material.RED_SHULKER_BOX);
+        shulker.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            check(failures, !meta.hasBlockState(), "new item has a state");
+            final org.bukkit.block.ShulkerBox box = (org.bukkit.block.ShulkerBox) meta.getBlockState();
+            check(failures, !box.isPlaced(), "placed");
+            box.getInventory().setItem(3, ItemStack.of(Material.DIAMOND, 4));
+            box.customName(Component.text("Loot"));
+            box.getPersistentDataContainer().set(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER, 2);
+            meta.setBlockState(box);
+        });
+        final ItemStack read = ItemStack.deserializeBytes(shulker.serializeAsBytes());
+        check(failures, read.equals(shulker), "bytes " + read);
+        if (read.getItemMeta() instanceof org.bukkit.inventory.meta.BlockStateMeta meta && meta.getBlockState() instanceof org.bukkit.block.ShulkerBox box) {
+            check(failures, meta.hasBlockState(), "has state");
+            check(failures, ItemStack.of(Material.DIAMOND, 4).equals(box.getInventory().getItem(3)) && box.getInventory().getItem(0) == null,
+                "contents " + java.util.Arrays.toString(box.getInventory().getContents()));
+            check(failures, Component.text("Loot").equals(box.customName()) && Component.text("Loot").equals(meta.displayName()), "name " + box.customName());
+            check(failures, Integer.valueOf(2).equals(box.getPersistentDataContainer().get(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER)), "pdc");
+            box.getInventory().clear();
+            meta.setBlockState(box);
+            check(failures, ((org.bukkit.block.ShulkerBox) meta.getBlockState()).getInventory().isEmpty(), "cleared contents");
+            meta.clearBlockState();
+            check(failures, !meta.hasBlockState(), "cleared");
+        } else {
+            failures.add("meta " + read.getItemMeta());
+        }
+
+        final ItemStack spawner = ItemStack.of(Material.SPAWNER);
+        spawner.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            final org.bukkit.block.CreatureSpawner state = (org.bukkit.block.CreatureSpawner) meta.getBlockState();
+            state.setSpawnedType(org.bukkit.entity.EntityType.BLAZE);
+            meta.setBlockState(state);
+        });
+        check(failures, ((org.bukkit.block.CreatureSpawner) ((org.bukkit.inventory.meta.BlockStateMeta) spawner.getItemMeta()).getBlockState()).getSpawnedType()
+            == org.bukkit.entity.EntityType.BLAZE, "spawner");
+        check(failures, ItemStack.deserialize(spawner.serialize()).equals(spawner), "spawner map " + spawner.serialize());
+
+        // A placed block's state goes into an item with what the block holds.
+        final org.bukkit.block.Block block = player.getWorld().getBlockAt(12, -60, 12);
+        final Material before = block.getType();
+        block.setType(Material.BARREL);
+        final org.bukkit.block.Barrel barrel = (org.bukkit.block.Barrel) block.getState();
+        barrel.getInventory().setItem(1, ItemStack.of(Material.APPLE, 2));
+        final ItemStack packed = ItemStack.of(Material.BARREL);
+        packed.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> meta.setBlockState(block.getState()));
+        barrel.getInventory().clear();
+        block.setType(before);
+        check(failures, ItemStack.of(Material.APPLE, 2).equals(((org.bukkit.block.Barrel) ((org.bukkit.inventory.meta.BlockStateMeta) packed.getItemMeta())
+            .getBlockState()).getInventory().getItem(1)), "packed barrel");
+        report(player, "blockstates", failures);
+    }
+
+    /** Sets a component, sends the item through bytes and reads the value back. */
+    private <T> void component(final List<String> failures, final io.papermc.paper.datacomponent.DataComponentType.Valued<T> type, final T value) {
+        try {
+            final ItemStack item = ItemStack.of(Material.STICK);
+            item.setData(type, value);
+            final ItemStack read = ItemStack.deserializeBytes(item.serializeAsBytes());
+            final T back = read.getData(type);
+            check(failures, value.equals(back) && read.equals(item), type.getKey().getKey() + " " + value + " " + back);
+        } catch (RuntimeException e) {
+            failures.add(type.getKey().getKey() + ": " + e);
+        }
+    }
+
+    private void dataComponents(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.MINIMUM_ATTACK_CHARGE, 0.5f);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.POTION_DURATION_SCALE, 2f);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.MAP_ID, io.papermc.paper.datacomponent.item.MapId.mapId(4));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.OMINOUS_BOTTLE_AMPLIFIER, io.papermc.paper.datacomponent.item.OminousBottleAmplifier.amplifier(3));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DYED_COLOR, io.papermc.paper.datacomponent.item.DyedItemColor.dyedItemColor().color(org.bukkit.Color.LIME).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ENCHANTABLE, io.papermc.paper.datacomponent.item.Enchantable.enchantable(12));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.VILLAGER_FOOD, io.papermc.paper.datacomponent.item.VillagerFood.villagerFood(4));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.NOTE_BLOCK_SOUND, net.kyori.adventure.key.Key.key("entity.cat.ambient"));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.BREAK_SOUND, net.kyori.adventure.key.Key.key("item.shield.break"));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.RECIPES, List.of(net.kyori.adventure.key.Key.key("bread")));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.STORED_ENCHANTMENTS,
+            io.papermc.paper.datacomponent.item.ItemEnchantments.itemEnchantments().add(org.bukkit.enchantments.Enchantment.MENDING, 1).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DAMAGE_TYPE, org.bukkit.damage.DamageType.CACTUS);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.INSTRUMENT, org.bukkit.MusicInstrument.PONDER_GOAT_HORN);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PROVIDES_TRIM_MATERIAL, org.bukkit.inventory.meta.trim.TrimMaterial.GOLD);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PAINTING_VARIANT, org.bukkit.Art.KEBAB);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.VILLAGER_VARIANT, org.bukkit.entity.Villager.Type.DESERT);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WOLF_VARIANT, org.bukkit.entity.Wolf.Variant.WOODS);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.CAT_VARIANT, org.bukkit.entity.Cat.Type.BLACK);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FROG_VARIANT, org.bukkit.entity.Frog.Variant.WARM);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PIG_VARIANT, org.bukkit.entity.Pig.Variant.COLD);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DYE, org.bukkit.DyeColor.LIGHT_BLUE);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PARROT_VARIANT, org.bukkit.entity.Parrot.Variant.CYAN);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.RABBIT_VARIANT, org.bukkit.entity.Rabbit.Type.THE_KILLER_BUNNY);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.TROPICAL_FISH_PATTERN, org.bukkit.entity.TropicalFish.Pattern.STRIPEY);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.AXOLOTL_VARIANT, org.bukkit.entity.Axolotl.Variant.BLUE);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FOOD,
+            io.papermc.paper.datacomponent.item.FoodProperties.food().nutrition(3).saturation(1.5f).canAlwaysEat(true).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_COOLDOWN,
+            io.papermc.paper.datacomponent.item.UseCooldown.useCooldown(2f).cooldownGroup(net.kyori.adventure.key.Key.key("a:b")).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WEAPON,
+            io.papermc.paper.datacomponent.item.Weapon.weapon().itemDamagePerAttack(2).disableBlockingForSeconds(1f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_EFFECTS,
+            io.papermc.paper.datacomponent.item.UseEffects.useEffects().canSprint(true).speedMultiplier(0.5f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ATTACK_ANIMATION,
+            io.papermc.paper.datacomponent.item.SwingAnimation.swingAnimation().type(io.papermc.paper.datacomponent.item.SwingAnimation.Animation.STAB).duration(9).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ATTACK_RANGE, io.papermc.paper.datacomponent.item.AttackRange.attackRange().maxReach(4f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.REPAIRABLE, io.papermc.paper.datacomponent.item.Repairable.repairable(
+            io.papermc.paper.registry.set.RegistrySet.keySet(io.papermc.paper.registry.RegistryKey.ITEM, List.of(
+                io.papermc.paper.registry.TypedKey.create(io.papermc.paper.registry.RegistryKey.ITEM, net.kyori.adventure.key.Key.key("stone"))))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PROVIDES_BANNER_PATTERNS,
+            io.papermc.paper.registry.set.RegistrySet.keySet(io.papermc.paper.registry.RegistryKey.BANNER_PATTERN, List.of(
+                io.papermc.paper.registry.TypedKey.create(io.papermc.paper.registry.RegistryKey.BANNER_PATTERN, net.kyori.adventure.key.Key.key("creeper")))));
+        final org.bukkit.FireworkEffect effect = org.bukkit.FireworkEffect.builder().with(org.bukkit.FireworkEffect.Type.STAR).withColor(org.bukkit.Color.RED).trail(true).build();
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FIREWORK_EXPLOSION, effect);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FIREWORKS,
+            io.papermc.paper.datacomponent.item.Fireworks.fireworks().flightDuration(2).addEffect(effect).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.TRIM, io.papermc.paper.datacomponent.item.ItemArmorTrim.itemArmorTrim(
+            new org.bukkit.inventory.meta.trim.ArmorTrim(org.bukkit.inventory.meta.trim.TrimMaterial.GOLD, org.bukkit.inventory.meta.trim.TrimPattern.WILD)).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.SUSPICIOUS_STEW_EFFECTS, io.papermc.paper.datacomponent.item.SuspiciousStewEffects.suspiciousStewEffects()
+            .add(io.papermc.paper.potion.SuspiciousEffectEntry.create(org.bukkit.potion.PotionEffectType.SPEED, 30)).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WRITABLE_BOOK_CONTENT,
+            io.papermc.paper.datacomponent.item.WritableBookContent.writeableBookContent().addPage("one").build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WRITTEN_BOOK_CONTENT,
+            io.papermc.paper.datacomponent.item.WrittenBookContent.writtenBookContent("Title", "Alice").addPage(Component.text("page")).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.CONTAINER,
+            io.papermc.paper.datacomponent.item.ItemContainerContents.containerContents(List.of(ItemStack.empty(), ItemStack.of(Material.DIRT, 2))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.BUNDLE_CONTENTS,
+            io.papermc.paper.datacomponent.item.BundleContents.bundleContents(List.of(ItemStack.of(Material.STONE, 3))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_REMAINDER, io.papermc.paper.datacomponent.item.UseRemainder.useRemainder(ItemStack.of(Material.BOWL)));
+        report(player, "componentforms", failures);
+    }
+
+    /** What the workstation listeners saw, and whether they act. */
+    private final List<String> workstationEvents = new ArrayList<>();
+    private boolean workstations;
+
+    @EventHandler
+    public void onPrepareAnvil(final org.bukkit.event.inventory.PrepareAnvilEvent event) {
+        if (!this.workstations || event.getInventory().getItem(0) == null) {
+            return;
+        }
+        this.workstationEvents.add("anvil " + event.getView().getRepairCost());
+        event.setResult(ItemStack.of(Material.EMERALD, 3));
+        event.getView().setRepairCost(2);
+    }
+
+    @EventHandler
+    public void onPrepareEnchant(final org.bukkit.event.enchantment.PrepareItemEnchantEvent event) {
+        if (!this.workstations) {
+            return;
+        }
+        this.workstationEvents.add("offers " + event.getItem().getType() + " " + event.getEnchantBlock().getType());
+        event.getOffers()[0] = new org.bukkit.enchantments.EnchantmentOffer(org.bukkit.enchantments.Enchantment.UNBREAKING, 1, 1);
+        event.setCancelled(false);
+    }
+
+    @EventHandler
+    public void onEnchant(final org.bukkit.event.enchantment.EnchantItemEvent event) {
+        if (!this.workstations) {
+            return;
+        }
+        this.workstationEvents.add("enchant " + event.whichButton() + " " + event.getExpLevelCost() + " " + event.getEnchantmentHint().getKey().getKey());
+        event.getEnchantsToAdd().clear();
+        event.getEnchantsToAdd().put(org.bukkit.enchantments.Enchantment.MENDING, 1);
+    }
+
+    private void anvil(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.workstations = true;
+        this.workstationEvents.clear();
+        if (player.getOpenInventory() instanceof org.bukkit.inventory.view.AnvilView view) {
+            view.getTopInventory().setFirstItem(ItemStack.of(Material.IRON_SWORD));
+            check(failures, !this.workstationEvents.isEmpty(), "no PrepareAnvilEvent");
+            check(failures, ItemStack.of(Material.EMERALD, 3).equals(view.getTopInventory().getResult()), "result " + view.getTopInventory().getResult());
+            check(failures, view.getRepairCost() == 2 && view.getTopInventory().getRepairCost() == 2, "cost " + view.getRepairCost());
+            check(failures, view.getMaximumRepairCost() == 40, "maximum " + view.getMaximumRepairCost());
+            view.setMaximumRepairCost(50);
+            check(failures, view.getTopInventory().getMaximumRepairCost() == 50, "new maximum");
+        } else {
+            failures.add("view " + player.getOpenInventory());
+        }
+        report(player, "anvil", failures);
+    }
+
+    private void enchanting(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.workstations = true;
+        this.workstationEvents.clear();
+        if (player.getOpenInventory() instanceof org.bukkit.inventory.view.EnchantmentView view) {
+            view.getTopInventory().setSecondary(ItemStack.of(Material.LAPIS_LAZULI, 5));
+            view.getTopInventory().setItem(ItemStack.of(Material.IRON_PICKAXE));
+            check(failures, this.workstationEvents.contains("offers IRON_PICKAXE ENCHANTING_TABLE"), "events " + this.workstationEvents);
+            final org.bukkit.enchantments.EnchantmentOffer[] offers = view.getOffers();
+            check(failures, offers[0] != null && offers[0].getEnchantment().equals(org.bukkit.enchantments.Enchantment.UNBREAKING) && offers[0].getCost() == 1,
+                "offers " + java.util.Arrays.toString(offers));
+        } else {
+            failures.add("view " + player.getOpenInventory());
+        }
+        report(player, "enchanting", failures);
+    }
+
+    private void enchanted(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        check(failures, this.workstationEvents.contains("enchant 0 1 unbreaking"), "events " + this.workstationEvents);
+        final ItemStack item = player.getOpenInventory().getTopInventory().getItem(0);
+        check(failures, item != null && item.getEnchantments().equals(Map.of(org.bukkit.enchantments.Enchantment.MENDING, 1)), "item " + item);
+        this.workstations = false;
+        report(player, "enchanted", failures);
+    }
+
+    private void shulker(final Player player, final String[] args) {
+        final List<String> failures = new ArrayList<>();
+        final org.bukkit.block.Block block = player.getWorld().getBlockAt(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]));
+        if (block.getState() instanceof org.bukkit.block.ShulkerBox box) {
+            final org.bukkit.inventory.Inventory inventory = box.getInventory();
+            inventory.setItem(2, ItemStack.of(Material.APPLE, 4));
+            check(failures, inventory.getType() == org.bukkit.event.inventory.InventoryType.SHULKER_BOX, "type " + inventory.getType());
+            player.openInventory(inventory);
+            check(failures, player.getOpenInventory().getTopInventory().getType() == org.bukkit.event.inventory.InventoryType.SHULKER_BOX
+                && ItemStack.of(Material.APPLE, 4).equals(player.getOpenInventory().getTopInventory().getItem(2)), "window");
+            player.closeInventory();
+        } else {
+            failures.add("state " + block.getState());
+        }
+        report(player, "shulker", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

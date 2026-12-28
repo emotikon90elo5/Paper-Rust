@@ -155,7 +155,7 @@ impl InvRef {
                     (InvRef::Mount { world, id }, Some(MenuKind::Mount { world: w, id: open, .. })) => w == world && open == id,
                     (InvRef::Entity { world, id }, Some(MenuKind::EntityChest { world: w, id: open })) => w == world && open == id,
                     (InvRef::Block { world, positions }, Some(MenuKind::Container { world: w, positions: open })) => w == world && positions.iter().any(|p| open.contains(p)),
-                    (InvRef::Block { world, positions }, Some(MenuKind::Furnace { world: w, pos, .. } | MenuKind::Brewing { world: w, pos })) => w == world && positions.contains(pos),
+                    (InvRef::Block { world, positions }, Some(MenuKind::Furnace { world: w, pos, .. } | MenuKind::Brewing { world: w, pos } | MenuKind::Crafter { world: w, pos })) => w == world && positions.contains(pos),
                     _ => false,
                 }
             })
@@ -227,6 +227,8 @@ pub fn set_slots(server: &mut Server, inv: &InvRef, changes: Vec<(usize, Slot)>)
             }
         }
         InvRef::Crafting(id) => {
+            let inputs = |s: &Server| s.players.get(id).and_then(|p| p.open_menu.as_ref()).map(|m| m.craft_grid.iter().take(2).cloned().collect::<Vec<_>>());
+            let before = inputs(server);
             let p = server.players.get_mut(id).ok_or_else(|| anyhow!("player left"))?;
             match p.open_menu.as_mut() {
                 Some(m) if matches!(m.kind, MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } | MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. }) => {
@@ -238,6 +240,14 @@ pub fn set_slots(server: &mut Server, inv: &InvRef, changes: Vec<(usize, Slot)>)
                     for (index, item) in changes {
                         p.inventory[index] = item;
                     }
+                }
+            }
+            // As in vanilla, an anvil or enchanting table works again when its inputs change.
+            if before != inputs(server) {
+                match server.players.get(id).and_then(|p| p.open_menu.as_ref()).map(|m| m.kind.clone()) {
+                    Some(MenuKind::Anvil { .. }) => server.update_anvil(*id),
+                    Some(MenuKind::Enchanting { .. }) => server.update_enchanting_table(*id),
+                    _ => {}
                 }
             }
         }
@@ -299,6 +309,10 @@ pub fn container_value(server: &Server, world: usize, positions: &[BlockPos], en
     }
     use crate::server::containers::ContainerBlock;
     let Some(state) = positions.first().and_then(|p| server.worlds[world].block_at(p.x, p.y, p.z)) else { return Value::Null };
+    if paper_data::blocks::block_of_state(state).name.ends_with("shulker_box") {
+        let inv = InvRef::Block { world, positions: positions.to_vec() };
+        return bmap! { "type" => "SHULKER_BOX", "size" => 27i64, "inventory" => inv.value(server) };
+    }
     let Some(kind) = crate::server::containers::container_block(state) else { return Value::Null };
     let (ty, size) = match kind {
         ContainerBlock::Chest => ("CHEST", positions.len() * 27),
@@ -318,6 +332,7 @@ pub fn container_value(server: &Server, world: usize, positions: &[BlockPos], en
 
 fn block_inventory_type(block: &str) -> &'static str {
     match block {
+        _ if block.ends_with("shulker_box") => "SHULKER_BOX",
         "minecraft:barrel" => "BARREL",
         "minecraft:hopper" => "HOPPER",
         "minecraft:dispenser" => "DISPENSER",
@@ -374,6 +389,22 @@ pub fn open(server: &mut Server, id: i32, inv: &InvRef, title: Option<Component>
         InvRef::Block { world, positions } => {
             let state = server.worlds[*world].block_at(positions[0].x, positions[0].y, positions[0].z).ok_or_else(|| anyhow!("the chunk is not loaded"))?;
             match crate::server::containers::container_block(state) {
+                _ if paper_data::blocks::block_of_state(state).name.ends_with("shulker_box") => {
+                    (MenuKind::Container { world: *world, positions: positions.clone() }, "minecraft:shulker_box".to_owned(), Component::translatable("container.shulkerBox", vec![]))
+                }
+                Some(crate::server::containers::ContainerBlock::Hopper) => {
+                    (MenuKind::Container { world: *world, positions: positions.clone() }, "minecraft:hopper".to_owned(), Component::translatable("container.hopper", vec![]))
+                }
+                Some(crate::server::containers::ContainerBlock::Dispenser) => {
+                    let title = if paper_data::blocks::block_of_state(state).name == "minecraft:dropper" { "container.dropper" } else { "container.dispenser" };
+                    (MenuKind::Container { world: *world, positions: positions.clone() }, "minecraft:generic_3x3".to_owned(), Component::translatable(title, vec![]))
+                }
+                Some(crate::server::containers::ContainerBlock::BrewingStand) => {
+                    (MenuKind::Brewing { world: *world, pos: positions[0] }, "minecraft:brewing_stand".to_owned(), Component::translatable("container.brewing", vec![]))
+                }
+                Some(crate::server::containers::ContainerBlock::Crafter) => {
+                    (MenuKind::Crafter { world: *world, pos: positions[0] }, "minecraft:crafter_3x3".to_owned(), Component::translatable("container.crafter", vec![]))
+                }
                 Some(crate::server::containers::ContainerBlock::Furnace(recipe_type)) => {
                     let (menu, title) = match recipe_type {
                         "minecraft:smoking" => ("minecraft:smoker", "container.smoker"),
@@ -532,7 +563,13 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                 None => 0,
             };
             let pos = BlockPos::new(args.i32("x").unwrap_or(0), args.i32("y").unwrap_or(0), args.i32("z").unwrap_or(0));
-            let Some((_, positions)) = server.container_positions(world, pos) else { return Ok(Value::Null) };
+            // Shulker boxes have no window of their own for players yet, but keep items.
+            let shulker = server.worlds[world].block_at(pos.x, pos.y, pos.z).is_some_and(|s| paper_data::blocks::block_of_state(s).name.ends_with("shulker_box"));
+            let positions = match server.container_positions(world, pos) {
+                Some((_, positions)) => positions,
+                None if shulker => vec![pos],
+                None => return Ok(Value::Null),
+            };
             // Plugins see a loot chest filled, as in Paper.
             for p in &positions {
                 server.unpack_loot(world, *p);

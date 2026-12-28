@@ -5,15 +5,50 @@
 use super::api::{item_value, slot_from};
 use anyhow::Result;
 use paper_bridge::Value;
-use paper_compat::components::{read_templates, write_templates};
+use paper_compat::components::{read_template, read_templates, write_templates};
+use paper_protocol::codec::{Reader, WriteExt};
 use paper_protocol::types::Slot;
 use std::collections::BTreeMap;
 
 /// The components holding items, and their field in an item value.
 const NESTED: [(&str, &str); 2] = [("minecraft:bundle_contents", "bundle"), ("minecraft:charged_projectiles", "projectiles")];
 
+/// `minecraft:container`: a list of optional templates, one per slot, with a field of its own
+/// (empty slots are null).
+const CONTAINER: (&str, &str) = ("minecraft:container", "container");
+
+/// The slots of a container component, if they can all be read.
+pub(crate) fn read_container(data: &[u8]) -> Result<Vec<Slot>> {
+    let mut r = Reader::new(data);
+    let n = r.len(256)?;
+    let mut slots = Vec::with_capacity(n);
+    for _ in 0..n {
+        slots.push(Slot(if r.bool()? { Some(read_template(&mut r)?) } else { None }));
+    }
+    r.finish()?;
+    Ok(slots)
+}
+
+fn write_container(slots: &[Slot]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.put_varint(slots.len() as i32);
+    for slot in slots {
+        out.put_bool(slot.0.is_some());
+        if let Some(stack) = &slot.0 {
+            stack.encode_template(&mut out);
+        }
+    }
+    out
+}
+
 /// Describes the items of component `name` in `out`, if it holds any that can be read.
 pub(super) fn describe(name: &str, data: &[u8], out: &mut Value) {
+    if name == CONTAINER.0 {
+        if let Ok(slots) = read_container(data) {
+            out.set(CONTAINER.1, Value::List(slots.iter().map(item_value).collect()));
+        }
+        return;
+    }
     let Some((_, field)) = NESTED.iter().find(|(n, _)| *n == name) else { return };
     let Ok(stacks) = read_templates(data) else { return };
     out.set(field, Value::List(stacks.into_iter().map(|s| item_value(&Slot(Some(s)))).collect()));
@@ -22,6 +57,12 @@ pub(super) fn describe(name: &str, data: &[u8], out: &mut Value) {
 /// The inverse of [`describe`]: items given as values are encoded, unless the component's
 /// bytes already hold the same items.
 pub(super) fn encode(value: &Value, added: &mut BTreeMap<i32, Vec<u8>>) -> Result<()> {
+    if let (Some(items), Some(id)) = (value.list(CONTAINER.1), paper_data::registries::id("minecraft:data_component_type", CONTAINER.0)) {
+        let slots = items.iter().map(slot_from).collect::<Result<Vec<_>>>()?;
+        if added.get(&(id as i32)).and_then(|data| read_container(data).ok()).as_ref() != Some(&slots) {
+            added.insert(id as i32, write_container(&slots));
+        }
+    }
     for (name, field) in NESTED {
         let Some(items) = value.list(field) else { continue };
         let Some(id) = paper_data::registries::id("minecraft:data_component_type", name) else { continue };
@@ -41,7 +82,6 @@ mod tests {
     use super::*;
     use paper_bridge::bmap;
     use paper_data::items;
-    use paper_protocol::codec::WriteExt;
     use paper_protocol::text::Component;
     use paper_protocol::types::ItemStack;
 
@@ -90,6 +130,17 @@ mod tests {
         let slot = Slot(Some(stack));
         let value = item_value(&slot);
         assert!(value.list("bundle").is_none());
+        assert_eq!(slot_from(&value).unwrap(), slot);
+    }
+
+    #[test]
+    fn container_slots_go_to_the_host_and_back() {
+        let mut chest = ItemStack::new(item("minecraft:chest"), 1);
+        chest.added.push((component("minecraft:container"), write_container(&[Slot::EMPTY, Slot::of(item("minecraft:stone"), 3)])));
+        let slot = Slot(Some(chest));
+        let value = item_value(&slot);
+        let slots = value.list("container").expect("the slots are described");
+        assert!(slots[0].is_null() && slots[1].str("item") == Some("minecraft:stone"), "{value:?}");
         assert_eq!(slot_from(&value).unwrap(), slot);
     }
 

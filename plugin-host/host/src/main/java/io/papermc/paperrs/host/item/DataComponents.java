@@ -9,9 +9,8 @@ import org.bukkit.inventory.ItemRarity;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Paper's data component API ({@code ItemStack#getData} and friends) for the components whose
- * values are plain types, custom model data and lore. Components with other API value types
- * (enchantments, tools, ...) are not supported yet and fail naming the component.
+ * Paper's data component API ({@code ItemStack#getData} and friends): plain values here, the
+ * others in {@link ComponentValues}. The components neither knows fail naming the component.
  */
 final class DataComponents {
     private DataComponents() {
@@ -45,7 +44,12 @@ final class DataComponents {
                 final java.util.List<String> lines = components.loreJson();
                 yield lines == null ? null : new HostItemLore(lines.stream().map(Components::fromJson).toList());
             }
-            default -> throw unsupported(type);
+            default -> {
+                if (!ComponentValues.supports(name)) {
+                    throw unsupported(type);
+                }
+                yield ComponentValues.get(components, name);
+            }
         };
     }
 
@@ -63,7 +67,12 @@ final class DataComponents {
                 components.setCustomModelData(new ItemComponents.CustomModelData(data.floats(), data.flags(), data.strings(), data.colors().stream().map(org.bukkit.Color::asRGB).toList()));
             }
             case ItemComponents.LORE -> components.setLoreJson(((io.papermc.paper.datacomponent.item.ItemLore) value).lines().stream().map(Components::toJson).toList());
-            default -> throw unsupported(type);
+            default -> {
+                if (!ComponentValues.supports(name)) {
+                    throw unsupported(type);
+                }
+                ComponentValues.set(components, name, value);
+            }
         }
     }
 }

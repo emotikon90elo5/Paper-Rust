@@ -61,6 +61,9 @@ public final class Main {
             // the life of the JVM, failures included: resolve them here, first.
             InternalAPIBridge.get();
             ServerBuildInfo.buildInfo();
+            // Configuration files written before items took ItemStack's alias name this class.
+            org.bukkit.configuration.serialization.ConfigurationSerialization.registerClass(io.papermc.paperrs.host.item.HostItemStack.class,
+                "io.papermc.paperrs.host.item.HostItemStack");
             final Host host = new Host(bridge, welcome, root.toAbsolutePath(), plugins.toAbsolutePath(), extra);
             bridge.start(host);
             bridge.runMainLoop();

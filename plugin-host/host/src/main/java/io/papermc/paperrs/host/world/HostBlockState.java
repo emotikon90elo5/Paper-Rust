@@ -38,14 +38,18 @@ import org.jetbrains.annotations.Nullable;
  * inventories are live (the server keeps the items in the block entity).
  */
 public final class HostBlockState implements HostProxies.Backed {
-    private final HostBlock block;
+    /** The block, or null for the state an item holds ({@code BlockStateMeta}). */
+    private final @Nullable HostBlock block;
     private final Class<? extends BlockState> iface;
+    /** An item's container: its items as they were, and the inventory plugins got to change them. */
+    private java.util.@Nullable List<org.bukkit.inventory.ItemStack> itemContents;
+    private @Nullable Inventory itemInventory;
     /** The snapshot, as {@code minecraft:name[property=value,...]}. */
     private String data;
     private Material type;
     private Object self;
 
-    private HostBlockState(final HostBlock block, final Class<? extends BlockState> iface, final String data) {
+    private HostBlockState(final @Nullable HostBlock block, final Class<? extends BlockState> iface, final String data) {
         this.block = block;
         this.iface = iface;
         this.setData(data);
@@ -72,7 +76,7 @@ public final class HostBlockState implements HostProxies.Backed {
     }
 
     /** A snapshot; blocks with a block entity of no more particular kind are {@link TileState}s. */
-    private static BlockState of(final HostBlock block, final String state, final boolean blockEntity, final @Nullable Map<String, Object> tile) {
+    private static BlockState of(final @Nullable HostBlock block, final String state, final boolean blockEntity, final @Nullable Map<String, Object> tile) {
         final String name = state.indexOf('[') < 0 ? state : state.substring(0, state.indexOf('['));
         final String path = name.substring(name.indexOf(':') + 1);
         final Class<? extends BlockState> iface = path.endsWith("_hanging_sign") ? org.bukkit.block.HangingSign.class
@@ -97,6 +101,87 @@ public final class HostBlockState implements HostProxies.Backed {
         return HostProxies.create(snapshot, iface);
     }
 
+    // --- states held by items (CraftBlockState without a world) ------------------------------
+
+    /** The state of an item's block entity: {@code tile} is its tags, {@code contents} its slots. */
+    public static BlockState detached(final Material type, final Nbt.Compound tile, final net.kyori.adventure.text.@Nullable Component name,
+        final java.util.List<org.bukkit.inventory.ItemStack> contents) {
+        final Map<String, Object> read = new java.util.HashMap<>();
+        read.put("nbt", Nbt.writeCompound(tile));
+        read.put("name", Components.toJson(name));
+        final BlockState state = of((HostBlock) null, HostBlockData.defaults(type).getAsString(), true, read);
+        HostProxies.implOf(state, HostBlockState.class).itemContents = java.util.List.copyOf(contents);
+        return state;
+    }
+
+    /** The block entity's tags with the snapshot's changes, for an item to hold. */
+    public Nbt.Compound exportTile() {
+        final Nbt.Compound out = this.tileNbt().copy();
+        this.tileRemoved.forEach(out::remove);
+        this.tileSet.forEach((key, value) -> out.put(key, Nbt.copy(value)));
+        if (this.tilePdcChanged && this.tilePdc != null) {
+            if (this.tilePdc.isEmpty()) {
+                out.remove(HostPersistentDataContainer.BUKKIT_KEY);
+            } else {
+                out.put(HostPersistentDataContainer.BUKKIT_KEY, this.tilePdc.tags().copy());
+            }
+        }
+        return out;
+    }
+
+    /** The container's slots for an item to hold (empty for a block that is no container). */
+    public java.util.List<org.bukkit.inventory.ItemStack> exportContents() {
+        final Inventory inventory;
+        if (this.block == null) {
+            inventory = this.itemInventory;
+        } else if (org.bukkit.block.Container.class.isAssignableFrom(this.iface)) {
+            inventory = this.getBlockInventory();
+        } else if (this.container() != null) {
+            throw io.papermc.paperrs.host.Unsupported.feature("Putting the items of a placed " + this.type.getKey() + " into an item");
+        } else {
+            inventory = null;
+        }
+        if (inventory == null) {
+            return this.itemContents == null ? java.util.List.of() : this.itemContents;
+        }
+        return java.util.Arrays.asList(inventory.getStorageContents());
+    }
+
+    private static @Nullable InventoryType inventoryType(final Material type) {
+        final String key = type.getKey().getKey();
+        return key.endsWith("shulker_box") ? InventoryType.SHULKER_BOX : switch (key) {
+            case "chest", "trapped_chest" -> InventoryType.CHEST;
+            case "barrel" -> InventoryType.BARREL;
+            case "hopper" -> InventoryType.HOPPER;
+            case "dispenser" -> InventoryType.DISPENSER;
+            case "dropper" -> InventoryType.DROPPER;
+            default -> null;
+        };
+    }
+
+    private Inventory itemInventory() {
+        if (this.itemInventory == null) {
+            final InventoryType kind = inventoryType(this.type);
+            if (kind == null) {
+                throw io.papermc.paperrs.host.Unsupported.feature("The inventory of " + this.type.getKey() + " in an item");
+            }
+            final Inventory inventory = org.bukkit.Bukkit.createInventory(null, kind);
+            final java.util.List<org.bukkit.inventory.ItemStack> contents = this.itemContents == null ? java.util.List.of() : this.itemContents;
+            for (int i = 0; i < contents.size() && i < inventory.getSize(); i++) {
+                inventory.setItem(i, contents.get(i));
+            }
+            this.itemInventory = inventory;
+        }
+        return this.itemInventory;
+    }
+
+    private HostBlock placed() {
+        if (this.block == null) {
+            throw new IllegalStateException("The block state is not placed in a world");
+        }
+        return this.block;
+    }
+
     private void setData(final String state) {
         this.data = state;
         final int bracket = state.indexOf('[');
@@ -110,7 +195,7 @@ public final class HostBlockState implements HostProxies.Backed {
     }
 
     public Block getBlock() {
-        return this.block;
+        return this.placed();
     }
 
     public Material getType() {
@@ -138,35 +223,35 @@ public final class HostBlockState implements HostProxies.Backed {
     }
 
     public World getWorld() {
-        return this.block.getWorld();
+        return this.placed().getWorld();
     }
 
     public int getX() {
-        return this.block.getX();
+        return this.block == null ? 0 : this.block.getX();
     }
 
     public int getY() {
-        return this.block.getY();
+        return this.block == null ? 0 : this.block.getY();
     }
 
     public int getZ() {
-        return this.block.getZ();
+        return this.block == null ? 0 : this.block.getZ();
     }
 
     public Location getLocation() {
-        return this.block.getLocation();
+        return this.block == null ? new Location(null, 0, 0, 0) : this.block.getLocation();
     }
 
     public @Nullable Location getLocation(final @Nullable Location loc) {
-        return this.block.getLocation(loc);
+        return this.placed().getLocation(loc);
     }
 
     public byte getLightLevel() {
-        return this.block.getLightLevel();
+        return this.placed().getLightLevel();
     }
 
     public boolean isPlaced() {
-        return true;
+        return this.block != null;
     }
 
     public boolean update() {
@@ -182,6 +267,10 @@ public final class HostBlockState implements HostProxies.Backed {
      * Unless forced, only while the world still has the same type of block there.
      */
     public boolean update(final boolean force, final boolean applyPhysics) {
+        if (this.block == null) {
+            // Nothing to write to, as in CraftBukkit.
+            return true;
+        }
         if (!force && this.block.getType() != this.type) {
             return false;
         }
@@ -200,23 +289,23 @@ public final class HostBlockState implements HostProxies.Backed {
     // --- metadata (kept by the block, as CraftBlockState does) --------------------------------
 
     public void setMetadata(final String key, final org.bukkit.metadata.MetadataValue value) {
-        this.block.setMetadata(key, value);
+        this.placed().setMetadata(key, value);
     }
 
     public List<org.bukkit.metadata.MetadataValue> getMetadata(final String key) {
-        return this.block.getMetadata(key);
+        return this.placed().getMetadata(key);
     }
 
     public boolean hasMetadata(final String key) {
-        return this.block.hasMetadata(key);
+        return this.placed().hasMetadata(key);
     }
 
     public void removeMetadata(final String key, final org.bukkit.plugin.Plugin plugin) {
-        this.block.removeMetadata(key, plugin);
+        this.placed().removeMetadata(key, plugin);
     }
 
     public org.bukkit.Chunk getChunk() {
-        return this.block.getChunk();
+        return this.placed().getChunk();
     }
 
     // --- block entities (CraftBlockEntityState: a snapshot, written back by update) ----------
@@ -506,6 +595,9 @@ public final class HostBlockState implements HostProxies.Backed {
     /** The sign's text as read when first asked: {front, back: {lines, color, glowing}, waxed}. */
     Map<String, Object> sign() {
         if (this.sign == null) {
+            if (this.block == null) {
+                throw io.papermc.paperrs.host.Unsupported.feature("The sign text of a block state held by an item");
+            }
             final HostWorld world = (HostWorld) this.block.getWorld();
             final Object value = world.server().call("world.sign", Values.of("world", world.getName(), "x", this.getX(), "y", this.getY(), "z", this.getZ()));
             final Map<String, Object> sign = new java.util.HashMap<>();
@@ -609,11 +701,15 @@ public final class HostBlockState implements HostProxies.Backed {
     }
 
     public BlockState copy() {
+        if (this.block == null) {
+            final BlockState copy = detached(this.type, this.exportTile(), this.customName(), this.exportContents());
+            return copy;
+        }
         return HostProxies.create(new HostBlockState(this.block, this.iface, this.data), this.iface);
     }
 
     public BlockState copy(final Location location) {
-        final HostWorld world = (HostWorld) (location.getWorld() == null ? this.block.getWorld() : location.getWorld());
+        final HostWorld world = (HostWorld) (location.getWorld() == null ? this.placed().getWorld() : location.getWorld());
         return HostProxies.create(new HostBlockState((HostBlock) world.getBlockAt(location), this.iface, this.data), this.iface);
     }
 
@@ -625,6 +721,9 @@ public final class HostBlockState implements HostProxies.Backed {
 
     /** The container's inventory (both halves for a double chest). */
     public Inventory getInventory() {
+        if (this.block == null) {
+            return this.itemInventory();
+        }
         final Map<String, Object> info = this.container();
         if (info == null) {
             throw new IllegalStateException("The block at " + this.getLocation() + " is no longer a container");
@@ -639,6 +738,9 @@ public final class HostBlockState implements HostProxies.Backed {
 
     /** This block's own slots (one half of a double chest). */
     public Inventory getBlockInventory() {
+        if (this.block == null) {
+            return this.itemInventory();
+        }
         final HostWorld world = (HostWorld) this.block.getWorld();
         final InventoryType type = switch (this.type.getKey().getKey()) {
             case "barrel" -> InventoryType.BARREL;
@@ -648,7 +750,7 @@ public final class HostBlockState implements HostProxies.Backed {
             case "hopper" -> InventoryType.HOPPER;
             case "dispenser" -> InventoryType.DISPENSER;
             case "dropper" -> InventoryType.DROPPER;
-            default -> InventoryType.CHEST;
+            default -> this.type.getKey().getKey().endsWith("shulker_box") ? InventoryType.SHULKER_BOX : InventoryType.CHEST;
         };
         return Inventories.block(world.server(), Values.of("kind", "block", "world", world.getName(), "x", this.getX(), "y", this.getY(), "z", this.getZ()),
             type, type.getDefaultSize());
@@ -656,12 +758,12 @@ public final class HostBlockState implements HostProxies.Backed {
 
     @Override
     public boolean equals(final Object o) {
-        return o instanceof HostBlockState other && other.block.equals(this.block);
+        return o instanceof HostBlockState other && (this.block == null ? other == this : this.block.equals(other.block));
     }
 
     @Override
     public int hashCode() {
-        return this.block.hashCode();
+        return this.block == null ? System.identityHashCode(this) : this.block.hashCode();
     }
 
     @Override

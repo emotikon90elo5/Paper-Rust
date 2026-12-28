@@ -163,6 +163,8 @@ public final class Inventories {
             case MERCHANT -> org.bukkit.inventory.view.MerchantView.class;
             case STONECUTTER -> org.bukkit.inventory.view.StonecutterView.class;
             case LOOM -> org.bukkit.inventory.view.LoomView.class;
+            case ANVIL -> org.bukkit.inventory.view.AnvilView.class;
+            case ENCHANTING -> org.bukkit.inventory.view.EnchantmentView.class;
             default -> InventoryView.class;
         };
         return HostProxies.create(new HostInventoryView(server, player, top, type, title), view);

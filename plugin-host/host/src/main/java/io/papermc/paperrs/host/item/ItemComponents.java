@@ -52,8 +52,10 @@ public final class ItemComponents {
     public static final String BUNDLE_CONTENTS = "minecraft:bundle_contents";
     public static final String CHARGED_PROJECTILES = "minecraft:charged_projectiles";
 
+    public static final String CONTAINER = "minecraft:container";
+
     /** The components holding items, and their field in an item value. */
-    private static final Map<String, String> NESTED = Map.of(BUNDLE_CONTENTS, "bundle", CHARGED_PROJECTILES, "projectiles");
+    private static final Map<String, String> NESTED = Map.of(BUNDLE_CONTENTS, "bundle", CHARGED_PROJECTILES, "projectiles", CONTAINER, "container");
 
     /**
      * A written book's content, with the pages as JSON text: the server encodes text
@@ -297,6 +299,19 @@ public final class ItemComponents {
             throw io.papermc.paperrs.host.Unsupported.feature("Reading the items of this " + type + " (the server cannot decode them)");
         }
         return List.of();
+    }
+
+    /** The slots of {@code minecraft:container} (empty ones included, up to the last item). */
+    public List<HostItemStack> containerSlots() {
+        return this.nestedItems(CONTAINER);
+    }
+
+    public void setContainerSlots(final List<HostItemStack> slots) {
+        int last = slots.size();
+        while (last > 0 && slots.get(last - 1).isEmpty()) {
+            last--;
+        }
+        this.setNestedItems(CONTAINER, slots.subList(0, last));
     }
 
     /** Sets the items of a component holding items (none unsets it). */

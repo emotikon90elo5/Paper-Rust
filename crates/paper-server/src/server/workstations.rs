@@ -25,6 +25,16 @@ pub struct AnvilState {
     pub cost: i32,
     /// Repair materials the result uses up from the right input (0: all of it).
     pub repair_count: i32,
+    /// `AnvilView.setMaximumRepairCost`: what costs this or more cannot be done (vanilla: 40).
+    pub max_cost: Option<i32>,
+    /// `AnvilView.bypassEnchantmentLevelRestriction`.
+    pub bypass_level: bool,
+}
+
+impl AnvilState {
+    pub fn max_cost(&self) -> i32 {
+        self.max_cost.unwrap_or(40)
+    }
 }
 
 fn component(name: &str) -> Option<i32> {
@@ -154,7 +164,7 @@ impl Server {
         self.send_experience(id);
     }
 
-    pub(super) fn window_property(&self, id: i32, property: i16, value: i32) {
+    pub(crate) fn window_property(&self, id: i32, property: i16, value: i32) {
         if let Some(p) = self.players.get(&id) {
             if let Some(m) = &p.open_menu {
                 p.conn.send(&play::ContainerSetData { window_id: m.window_id, property, value: value.clamp(i16::MIN as i32, i16::MAX as i32) as i16 });
@@ -228,15 +238,28 @@ impl Server {
     }
 
     /// Sends the offers of an open enchanting table (`slotsChanged`).
-    pub(super) fn update_enchanting_table(&mut self, id: i32) {
+    pub(crate) fn update_enchanting_table(&mut self, id: i32) {
         let Some(p) = self.players.get(&id) else { return };
         let Some(MenuKind::Enchanting { world, pos }) = p.open_menu.as_ref().map(|m| m.kind.clone()) else { return };
         let item = p.open_menu.as_ref().and_then(|m| m.craft_grid.first().cloned()).unwrap_or(Slot::EMPTY);
         let seed = p.enchantment_seed;
+        let Some(window) = p.open_menu.as_ref().map(|m| m.window_id) else { return };
         let offers = match item.0.as_ref() {
             Some(stack) => self.enchanting_offers(world, pos, stack, seed),
             None => [(0, -1, -1); 3],
         };
+        self.plugin_data.enchant_offers.insert(id, (window, offers));
+        let bonus = self.bookshelves(world, pos).min(15);
+        let offers = crate::plugins::workstation_views::on_prepare_enchant(self, id, &item, offers, bonus);
+        self.show_offers(id, window, offers);
+    }
+
+    /// Shows the offers of the open enchanting table (`window`) and remembers them: they are
+    /// what a click takes, plugins may have changed them.
+    pub(crate) fn show_offers(&mut self, id: i32, window: i32, offers: [(i32, i32, i32); 3]) {
+        let Some(p) = self.players.get(&id).filter(|p| p.open_menu.as_ref().is_some_and(|m| m.window_id == window)) else { return };
+        let seed = p.enchantment_seed;
+        self.plugin_data.enchant_offers.insert(id, (window, offers));
         for (j, (cost, clue, level)) in offers.iter().enumerate() {
             self.window_property(id, j as i16, *cost);
             self.window_property(id, 4 + j as i16, *clue);
@@ -261,7 +284,11 @@ impl Server {
             return;
         }
         let (seed, xp) = (p.enchantment_seed, p.xp_level);
-        let cost = self.enchanting_offers(world, pos, &stack, seed)[button as usize].0;
+        let offer = match self.plugin_data.enchant_offers.get(&id).filter(|(w, _)| *w == window_id) {
+            Some((_, offers)) => offers[button as usize],
+            None => self.enchanting_offers(world, pos, &stack, seed)[button as usize],
+        };
+        let cost = offer.0;
         if cost <= 0 || (xp < levels || xp < cost) && !creative {
             return;
         }
@@ -269,6 +296,16 @@ impl Server {
         if list.is_empty() {
             return;
         }
+        let asked = crate::plugins::workstation_views::Enchant { cost, enchantments: list, item: item.clone() };
+        let Some(enchant) = crate::plugins::workstation_views::on_enchant(self, id, button, (offer.1, offer.2), asked) else { return };
+        // The listeners may have closed the table, changed its slots or the player's levels.
+        let Some(p) = self.players.get(&id) else { return };
+        let Some(menu) = p.open_menu.as_ref().filter(|m| m.window_id == window_id) else { return };
+        if menu.craft_grid[0] != item || menu.craft_grid[1] != lapis || p.xp_level < enchant.cost && !creative || enchant.enchantments.is_empty() {
+            return;
+        }
+        let Some(stack) = enchant.item.0 else { return };
+        let list = enchant.enchantments;
         // `onEnchantmentPerformed`: the levels go and the seed changes.
         self.take_levels(id, levels);
         let mut stack = stack;
@@ -298,7 +335,8 @@ impl Server {
     // --- anvils ------------------------------------------------------------------------------
 
     /// Works out the anvil's result and cost (`AnvilMenu.createResult`).
-    fn anvil_result(&self, left: &Slot, right: &Slot, name: Option<&str>, creative: bool) -> (Slot, i32, i32) {
+    fn anvil_result(&self, left: &Slot, right: &Slot, state: &AnvilState, creative: bool) -> (Slot, i32, i32) {
+        let (name, max_cost) = (state.name.as_deref(), state.max_cost());
         let Some(input) = left.0.as_ref() else { return (Slot::EMPTY, 0, 0) };
         let mut result = input.clone();
         let mut enchantments = read_enchantments(input, enchantment_component(input));
@@ -355,7 +393,9 @@ impl Server {
                         continue;
                     }
                     applied = true;
-                    level = level.min(def.max_level);
+                    if !state.bypass_level {
+                        level = level.min(def.max_level);
+                    }
                     match enchantments.iter_mut().find(|(x, _)| *x == e) {
                         Some((_, l)) => *l = level,
                         None => enchantments.push((e, level)),
@@ -366,7 +406,7 @@ impl Server {
                     }
                     cost += per * level;
                     if input.count > 1 {
-                        cost = 40;
+                        cost = max_cost;
                     }
                 }
                 if rejected && !applied {
@@ -399,10 +439,10 @@ impl Server {
         }
         base += cost as i64;
         let mut total = base.clamp(0, i32::MAX as i64) as i32;
-        if rename == cost && total >= 40 {
-            total = 39;
+        if rename == cost && total >= max_cost {
+            total = max_cost - 1;
         }
-        if total >= 40 && !creative {
+        if total >= max_cost && !creative {
             return (Slot::EMPTY, total, repair_count);
         }
         let mut penalty = repair_cost(&result).max(right.0.as_ref().map_or(0, repair_cost)) as i32;
@@ -415,19 +455,21 @@ impl Server {
     }
 
     /// Updates an open anvil's result after its inputs or the name changed.
-    pub(super) fn update_anvil(&mut self, id: i32) {
+    pub(crate) fn update_anvil(&mut self, id: i32) {
         let Some(p) = self.players.get(&id) else { return };
         let Some(menu) = p.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Anvil { .. })) else { return };
         let creative = p.game_mode == GameMode::Creative;
-        let (result, cost, repair_count) = self.anvil_result(&menu.craft_grid[0], &menu.craft_grid[1], menu.anvil.name.as_deref(), creative);
+        let (result, cost, repair_count) = self.anvil_result(&menu.craft_grid[0], &menu.craft_grid[1], &menu.anvil, creative);
         let Some(menu) = self.players.get_mut(&id).and_then(|p| p.open_menu.as_mut()) else { return };
         menu.craft_grid[2] = result.clone();
         menu.anvil.cost = cost;
         menu.anvil.repair_count = repair_count;
-        let (window_id, state_id) = (menu.window_id, menu.state_id);
-        if let Some(p) = self.players.get(&id) {
-            p.conn.send(&play::ContainerSetSlot { window_id, state_id, slot: 2, item: result });
-        }
+        crate::plugins::workstation_views::on_prepare_anvil(self, id);
+        // Listeners may have closed the window or changed the result and the cost.
+        let Some(p) = self.players.get(&id) else { return };
+        let Some(menu) = p.open_menu.as_ref().filter(|m| matches!(m.kind, MenuKind::Anvil { .. })) else { return };
+        let (result, cost) = (menu.craft_grid[2].clone(), menu.anvil.cost);
+        p.conn.send(&play::ContainerSetSlot { window_id: menu.window_id, state_id: menu.state_id, slot: 2, item: result });
         self.window_property(id, 0, cost);
     }
 
