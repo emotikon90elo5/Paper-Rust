@@ -434,7 +434,7 @@ fn treasure_maps_and_cartographers_point_at_structures() {
         }
         assert!(Instant::now() < deadline, "the chest never opened");
     }
-    let treasure = server
+    let mut treasure = server
         .handle
         .run(move |s| {
             let items = s.players[&id].open_menu.as_ref().map(|_| ()).and_then(|()| {
@@ -445,6 +445,8 @@ fn treasure_maps_and_cartographers_point_at_structures() {
         })
         .unwrap()
         .expect("a buried treasure map");
+    // As it is written to files.
+    paper_server::plugins::item_format::add_vanilla_components(&mut treasure);
     let components = treasure.compound("components").unwrap();
     let map = components.i32("minecraft:map_id").unwrap();
     assert!(map >= 0);

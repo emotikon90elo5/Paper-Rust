@@ -125,7 +125,7 @@ pub fn component_from_nbt(name: &str, nbt: &[u8]) -> Result<Vec<u8>> {
 /// Gives every item in `tag` (a block entity, an entity, a player), which holds its components
 /// in this server's form, those of vanilla's too, so that vanilla and Paper can read the world.
 /// Reading takes this server's; others drop them when they save the item.
-pub(crate) fn add_vanilla_components(tag: &mut Compound) {
+pub fn add_vanilla_components(tag: &mut Compound) {
     if tag.compound("paper-rs:components").is_some() {
         if let Some(stack) = crate::server::playerdata::item_from_nbt(tag).0 {
             if let Some(components) = stack::to_nbt(&Ctx::new(false), &stack, true).ok().and_then(|mut c| c.remove("components")) {
