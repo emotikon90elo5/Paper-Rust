@@ -537,7 +537,9 @@ impl Server {
         }
         for (suffix, dimension, subdir) in dimensions {
             let name = format!("{}{}", props.level_name, suffix);
+            let shared = worlds[0].storage.as_ref().map(|s| s.sibling(dimension)).transpose()?.flatten();
             let storage = match &io {
+                Some(_) if shared.is_some() => shared,
                 Some(io) => Some(WorldStorage::open_dimension(&config.root.join(&name), subdir, io.clone())?),
                 None => None,
             };
@@ -707,7 +709,13 @@ impl Server {
         let storage = match io {
             Some(io) => {
                 let dir = self.config.root.join(name);
+                let new_key = key.map_or_else(|| format!("minecraft:{}", name.to_lowercase()), str::to_owned);
+                let shared = match self.worlds.first().and_then(|w| w.storage.as_ref()) {
+                    Some(main) if !dir.join("level.dat").exists() => main.sibling(&new_key)?,
+                    _ => None,
+                };
                 Some(match subdir {
+                    _ if shared.is_some() => shared.expect("checked"),
                     Some(sub) => WorldStorage::open_dimension(&dir, sub, io)?,
                     None => WorldStorage::open(&dir, io)?,
                 })

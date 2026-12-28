@@ -136,7 +136,7 @@ fn villagers_take_workstations_trade_and_level_up() {
     alice.send(&interact(villager));
     let merchant_menu = paper_data::registries::id("minecraft:menu", "minecraft:merchant").unwrap() as i32;
     let screen = alice.find(TIMEOUT, |o: &play::OpenScreen| o.menu_type.0 == merchant_menu).expect("the trading window");
-    assert_eq!(screen.title.to_plain(), "entity.minecraft.villager.farmer");
+    assert_eq!(screen.title.to_plain(), "Farmer");
     let window = screen.window_id.0;
     let offers = alice.find(TIMEOUT, |o: &play::MerchantOffers| o.window_id == window).expect("the offers");
     assert_eq!((offers.offers.len(), offers.level, offers.xp, offers.show_progress, offers.can_restock), (2, 1, 0, true, true));
@@ -234,7 +234,7 @@ fn wandering_traders_sell_and_leave() {
     alice.drain(Duration::from_millis(200));
     alice.clear_backlog();
     alice.send(&interact(trader));
-    let screen = alice.find(TIMEOUT, |o: &play::OpenScreen| o.title.to_plain() == "entity.minecraft.wandering_trader").expect("the trading window");
+    let screen = alice.find(TIMEOUT, |o: &play::OpenScreen| o.title.to_plain() == "Wandering Trader").expect("the trading window");
     assert_eq!(merchant(&server, trader).unwrap().trading_player, Some(id));
     // Walking away closes it.
     server.handle.run(move |s| s.teleport(id, Location { x: 40.5, y: -60.0, z: 40.5, yaw: 0.0, pitch: 0.0 })).unwrap();

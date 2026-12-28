@@ -15,6 +15,7 @@
 
 pub mod attributes;
 pub mod block_entities;
+pub mod dimension_files;
 pub mod block_updates;
 pub mod chunk;
 pub mod dragon_fight;

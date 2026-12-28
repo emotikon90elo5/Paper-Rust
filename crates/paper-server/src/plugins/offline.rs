@@ -15,7 +15,7 @@ use crate::net::auth::offline_uuid;
 /// The modification time of a player's data file in milliseconds, if it exists.
 fn data_file_time(server: &Server, uuid: Uuid) -> Option<i64> {
     let storage = server.worlds.first()?.storage.as_ref()?;
-    let path = storage.dir.join("playerdata").join(format!("{}.dat", uuid.hyphenated()));
+    let path = storage.players_dir("playerdata").join(format!("{}.dat", uuid.hyphenated()));
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
 }
@@ -85,7 +85,7 @@ pub fn uuid_for_name(server: &Server, name: &str) -> (Uuid, bool) {
 pub fn all(server: &Server) -> Vec<Uuid> {
     let mut out: Vec<Uuid> = Vec::new();
     if let Some(storage) = server.worlds.first().and_then(|w| w.storage.as_ref()) {
-        if let Ok(dir) = std::fs::read_dir(storage.dir.join("playerdata")) {
+        if let Ok(dir) = std::fs::read_dir(storage.players_dir("playerdata")) {
             for entry in dir.flatten() {
                 let name = entry.file_name();
                 let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".dat")) else { continue };

@@ -4,7 +4,7 @@
 //!
 //! Item components are kept in this server's wire form under `paper-rs:components`, which is
 //! quick to read (hoppers do so all the time). Items vanilla or Paper saved have theirs in
-//! `components` and are translated when read (`plugins::item_format`).
+//! `components` and are translated when read (`plugins::item_format`); files get both forms.
 
 use super::player::{Location, Player, HOTBAR_START, INVENTORY_SLOTS, OFFHAND_SLOT};
 use super::Server;
@@ -78,11 +78,6 @@ pub fn item_to_nbt(slot: &Slot) -> Option<Compound> {
             .collect();
         let removed = stack.removed.iter().filter_map(|ty| Some(Tag::String(component_name(*ty)?.to_owned()))).collect();
         c.insert("paper-rs:components", Tag::Compound(Compound::new().with("added", Tag::List(added)).with("removed", Tag::List(removed))));
-        // The map's number and targets in vanilla's form too, so vanilla reads them.
-        let map = super::maps::item_components_to_nbt(stack);
-        if !map.is_empty() {
-            c.insert("components", Tag::Compound(map));
-        }
     }
     Some(c)
 }
@@ -504,6 +499,13 @@ mod tests {
         assert_eq!(own.i32("Slot"), Some(2));
         assert!(own.compound("paper-rs:components").is_some());
         assert_eq!(item_from_nbt(own), before);
+        // Files have both forms, and vanilla's gives the same item.
+        let mut file = chest.clone();
+        crate::plugins::item_format::add_vanilla_components(&mut file);
+        let Tag::Compound(mut both) = file.list("Items").unwrap()[0].clone() else { panic!() };
+        assert_eq!(item_from_nbt(&both), before);
+        both.remove("paper-rs:components");
+        assert_eq!(item_from_nbt(&both), before);
         let held = super::super::shulkers::spilled_contents(&before.0.clone().unwrap());
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0.as_ref().unwrap().item, stack.item);

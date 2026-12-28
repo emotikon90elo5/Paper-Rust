@@ -22,6 +22,8 @@
 //! that is unloaded and requested again straight away never comes back stale. What cannot be
 //! written stays there too and is tried again.
 
+use super::dimension_files::DimensionFiles;
+use crate::plugins::item_format::{add_vanilla_components, codec::list_tag};
 use super::chunk::{BiomeStorage, BlockStorage, Chunk, ChunkPos, ChunkSnapshot, GenStatus, LightSection, ProtoData, Section};
 use super::ticks::{ticks_from_nbt, ticks_to_nbt, ChunkTicks, SavedTicks, TickKind};
 use anyhow::{anyhow, bail, Context, Result};
@@ -439,25 +441,35 @@ fn unpack(longs: &[i64], bits: u32, count: usize) -> Result<Vec<u32>> {
     Ok((0..count).map(|i| ((longs[i / per_long] as u64 >> ((i % per_long) as u32 * bits)) & mask) as u32).collect())
 }
 
+/// A block state as saved since 26.3: the block's name for its default state, else
+/// `{id, properties}`.
 pub fn state_nbt(state: u32) -> Tag {
     let info = blocks::block_of_state(state);
-    let mut c = Compound::new().with("Name", Tag::String(info.name.to_owned()));
-    let props = blocks::properties_of(state);
-    if !props.is_empty() {
-        let mut p = Compound::new();
-        for (k, v) in props {
-            p.insert(k, Tag::String(v.to_owned()));
-        }
-        c.insert("Properties", Tag::Compound(p));
+    let name = Tag::String(info.name.to_owned());
+    if blocks::default_state(info.name) == Some(state) {
+        return name;
     }
-    Tag::Compound(c)
+    let mut p = Compound::new();
+    for (k, v) in blocks::properties_of(state) {
+        p.insert(k, Tag::String(v.to_owned()));
+    }
+    Tag::Compound(Compound::new().with("id", name).with("properties", Tag::Compound(p)))
+}
+
+/// Whether a block state is in the form from before 26.3: `{Name, Properties}`.
+fn is_old_state(tag: &Tag) -> bool {
+    tag.as_compound().is_some_and(|c| c.contains_key("Name"))
 }
 
 pub fn state_from_nbt(tag: &Tag) -> Option<u32> {
+    // In a list with compounds other values are wrapped in one.
+    let tag = tag.as_compound().filter(|c| c.len() == 1).and_then(|c| c.get("")).unwrap_or(tag);
+    if let Some(name) = tag.as_str() {
+        return blocks::default_state(name);
+    }
     let c = tag.as_compound()?;
-    let name = c.string("Name")?;
-    let mut state = blocks::default_state(name)?;
-    if let Some(props) = c.compound("Properties") {
+    let mut state = blocks::default_state(c.string("id").or_else(|| c.string("Name"))?)?;
+    if let Some(props) = c.compound("properties").or_else(|| c.compound("Properties")) {
         for (k, v) in props.iter() {
             if let Some(s) = v.as_str().and_then(|v| blocks::with_property(state, k, v)) {
                 state = s;
@@ -486,7 +498,7 @@ fn block_states_nbt(section: &Section) -> Compound {
                     })
                 })
                 .collect();
-            let mut c = Compound::new().with("palette", Tag::List(palette.iter().map(|s| state_nbt(*s as u32)).collect()));
+            let mut c = Compound::new().with("palette", list_tag(palette.iter().map(|s| state_nbt(*s as u32)).collect()));
             if palette.len() > 1 {
                 c.insert("data", Tag::LongArray(pack(indices.into_iter(), ceil_log2(palette.len()).max(4))));
             }
@@ -635,7 +647,7 @@ impl SaveChunk {
 /// Vanilla's `Status` of a chunk.
 fn status_name(status: GenStatus) -> &'static str {
     match status {
-        GenStatus::Terrain => "minecraft:carvers",
+        GenStatus::Terrain => "minecraft:terrain",
         GenStatus::Decorated => "minecraft:features",
         GenStatus::Full => "minecraft:full",
     }
@@ -647,7 +659,7 @@ fn parse_status(name: &str) -> Result<Option<GenStatus>> {
     Ok(Some(match name.trim_start_matches("minecraft:") {
         "full" | "light" | "spawn" | "heightmaps" => GenStatus::Full,
         "features" | "initialize_light" => GenStatus::Decorated,
-        "carvers" => GenStatus::Terrain,
+        "terrain" | "carvers" => GenStatus::Terrain,
         "empty" | "structure_starts" | "structure_references" | "biomes" | "noise" | "surface" | "liquid_carvers" => return Ok(None),
         other => bail!("unknown chunk status {other}"),
     }))
@@ -709,6 +721,7 @@ pub fn chunk_to_nbt(save: &SaveChunk) -> Compound {
             c.insert("x", Tag::Int(s.pos.x * 16 + *x as i32));
             c.insert("y", Tag::Int(*y));
             c.insert("z", Tag::Int(s.pos.z * 16 + *z as i32));
+            add_vanilla_components(&mut c);
             Tag::Compound(c)
         })
         .collect();
@@ -822,7 +835,10 @@ pub fn chunk_from_nbt(nbt: &Compound, pos: ChunkPos, min_y: i32, height: i32, ha
             *light = Arc::new(LightSection::Uniform(0));
         }
     }
-    chunk.dirty = false;
+    // This server used to write blocks in the older form under today's version number, which
+    // makes vanilla and Paper take them for air: such chunks are saved anew.
+    chunk.dirty = nbt.i32("DataVersion") == Some(data_version())
+        && nbt.list("sections").unwrap_or(&[]).iter().filter_map(|s| s.as_compound()?.compound("block_states")?.list("palette")).flatten().any(is_old_state);
     chunk.status = status;
     if status != GenStatus::Full {
         chunk.lit = false;
@@ -1142,7 +1158,11 @@ impl IoWriter {
         let result = match &job {
             IoJob::Chunk(storage, chunk) => storage.stage_chunk(chunk).map(Some),
             IoJob::Entities(storage, pos, data) => storage.stage_entities(*pos, data).map(Some),
-            IoJob::Player(storage, uuid, data) => gzip_nbt(data).and_then(|bytes| write_file(&storage.player_path(*uuid), &bytes)).map(|()| None),
+            IoJob::Player(storage, uuid, data) => {
+                let mut data = Compound::clone(data);
+                add_vanilla_components(&mut data);
+                gzip_nbt(&data).and_then(|bytes| write_file(&storage.player_path(*uuid), &bytes)).map(|()| None)
+            }
             IoJob::Stats(storage, uuid, bytes) => write_file(&storage.stats_path(*uuid), bytes).map(|()| None),
             IoJob::File { path, bytes } => write_file(path, bytes).map(|()| None),
             IoJob::Flush(_) => Ok(None),
@@ -1302,11 +1322,14 @@ struct Unreadable {
 ///
 /// Like CraftBukkit, every world has its own folder with a `level.dat`; the Nether and the
 /// End keep their regions in a dimension subfolder (`world_nether/DIM-1/region`,
-/// `world_the_end/DIM1/region`).
+/// `world_the_end/DIM1/region`). Worlds of vanilla and Paper since 26.1 are laid out
+/// otherwise and used as they are ([`DimensionFiles`]).
 pub struct WorldStorage {
     pub dir: PathBuf,
     /// Where regions (and other per-dimension data) live: `dir` or `dir/DIM-1`, `dir/DIM1`.
     pub dimension_dir: PathBuf,
+    /// The dimension's files, for a world in the new layout.
+    files: Option<DimensionFiles>,
     io: ChunkIo,
     regions: RegionDir,
     entity_regions: RegionDir,
@@ -1325,13 +1348,29 @@ pub struct WorldStorage {
     /// Statistics queued for writing, so reads see them.
     pending_stats: Mutex<HashMap<uuid::Uuid, Arc<Vec<u8>>>>,
     /// Held open (and locked) while the server uses the world.
-    _session_lock: File,
+    session_lock: Arc<File>,
 }
 
 impl WorldStorage {
     /// Opens (creating if needed) a world directory and locks it against other servers.
     pub fn open(dir: &Path, io: ChunkIo) -> Result<Arc<WorldStorage>> {
+        if super::dimension_files::is_used(dir) {
+            let lock = Self::lock(dir)?;
+            return Self::with_files(DimensionFiles::new(dir, "minecraft:overworld"), dir, io, lock);
+        }
         Self::open_dimension(dir, "", io)
+    }
+
+    /// Another dimension (`minecraft:the_nether`) of this world, if it is in the new layout,
+    /// where they share a folder.
+    pub fn sibling(&self, key: &str) -> Result<Option<Arc<WorldStorage>>> {
+        self.files.as_ref().map(|_| Self::with_files(DimensionFiles::new(&self.dir, key), &self.dir, self.io.clone(), self.session_lock.clone())).transpose()
+    }
+
+    fn with_files(files: DimensionFiles, dir: &Path, io: ChunkIo, lock: Arc<File>) -> Result<Arc<WorldStorage>> {
+        let dimension_dir = files.dir().to_owned();
+        std::fs::create_dir_all(dimension_dir.join("region")).with_context(|| format!("creating {}", dimension_dir.display()))?;
+        Ok(Arc::new(Self::new(dir, dimension_dir, Some(files), io, lock)))
     }
 
     /// Opens a world whose regions are in the subfolder `dimension` (`DIM-1`, `DIM1`, or
@@ -1339,6 +1378,11 @@ impl WorldStorage {
     pub fn open_dimension(dir: &Path, dimension: &str, io: ChunkIo) -> Result<Arc<WorldStorage>> {
         let dimension_dir = if dimension.is_empty() { dir.to_owned() } else { dir.join(dimension) };
         std::fs::create_dir_all(dimension_dir.join("region")).with_context(|| format!("creating {}", dimension_dir.display()))?;
+        let lock = Self::lock(dir)?;
+        Ok(Arc::new(Self::new(dir, dimension_dir, None, io, lock)))
+    }
+
+    fn lock(dir: &Path) -> Result<Arc<File>> {
         let lock_path = dir.join("session.lock");
         let mut lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path).with_context(|| format!("opening {}", lock_path.display()))?;
         match lock.try_lock() {
@@ -1348,7 +1392,11 @@ impl WorldStorage {
         }
         lock.set_len(0)?;
         lock.write_all("☃".as_bytes())?;
-        Ok(Arc::new(WorldStorage {
+        Ok(Arc::new(lock))
+    }
+
+    fn new(dir: &Path, dimension_dir: PathBuf, files: Option<DimensionFiles>, io: ChunkIo, session_lock: Arc<File>) -> WorldStorage {
+        WorldStorage {
             dir: dir.to_owned(),
             io,
             regions: RegionDir::new(dimension_dir.join("region")),
@@ -1358,12 +1406,31 @@ impl WorldStorage {
             original_regions: RegionDir::new(dimension_dir.join("originals").join("region")),
             unreadable: Default::default(),
             dimension_dir,
+            files,
             pending_entities: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             pending_players: Mutex::new(HashMap::new()),
             pending_stats: Mutex::new(HashMap::new()),
-            _session_lock: lock,
-        }))
+            session_lock,
+        }
+    }
+
+    /// Where what is saved of this dimension is (maps and the scoreboard are in `dir`'s).
+    fn data_dir(&self) -> PathBuf {
+        self.files.as_ref().map_or(&*self.dir, DimensionFiles::dir).join("data")
+    }
+
+    /// The folder of the players' `playerdata` or `stats`.
+    pub fn players_dir(&self, kind: &str) -> PathBuf {
+        match &self.files {
+            Some(_) => self.dir.join("players").join(if kind == "playerdata" { "data" } else { kind }),
+            None => self.dir.join(kind),
+        }
+    }
+
+    /// The folder plugins are told a world has.
+    pub fn folder(&self) -> &Path {
+        self.files.as_ref().map_or(&self.dir, DimensionFiles::dir)
     }
 
     pub fn io(&self) -> &ChunkIo {
@@ -1520,7 +1587,9 @@ impl WorldStorage {
 
     fn stage_entities(&self, pos: ChunkPos, root: &Compound) -> Result<Arc<Mutex<RegionFile>>> {
         let mut nbt = Vec::with_capacity(4 * 1024);
-        paper_nbt::write_named(&mut nbt, "", root);
+        let mut root = root.clone();
+        add_vanilla_components(&mut root);
+        paper_nbt::write_named(&mut nbt, "", &root);
         let replaced = self.entities_instead(pos).is_some();
         let region = if replaced { &self.replaced_entity_regions } else { &self.entity_regions }.region(pos, true)?.expect("created");
         let compressed = compress(&nbt)?;
@@ -1543,7 +1612,11 @@ impl WorldStorage {
     }
 
     pub fn read_level(&self) -> Result<Option<LevelData>> {
-        match read_gzip_nbt(&self.dir.join("level.dat"))? {
+        let saved = match &self.files {
+            Some(files) => files.read_level()?,
+            None => read_gzip_nbt(&self.dir.join("level.dat"))?,
+        };
+        match saved {
             Some(root) => LevelData::from_nbt(&root).map(Some),
             None => Ok(None),
         }
@@ -1551,6 +1624,9 @@ impl WorldStorage {
 
     /// Queues `level.dat` for writing.
     pub fn save_level(&self, level: &LevelData) -> Result<()> {
+        if let Some(files) = &self.files {
+            return files.save_level(&self.io, &level.to_nbt());
+        }
         self.io.write_file(self.dir.join("level.dat"), gzip_nbt(&level.to_nbt())?);
         Ok(())
     }
@@ -1558,7 +1634,7 @@ impl WorldStorage {
     /// Game rules from `data/minecraft/game_rules.dat`, or from the `GameRules` of an older
     /// `level.dat`. `None` for a new world.
     pub fn read_game_rules(&self) -> Result<Option<super::rules::GameRules>> {
-        if let Some(root) = read_gzip_nbt(&self.dir.join("data").join("minecraft").join("game_rules.dat"))? {
+        if let Some(root) = read_gzip_nbt(&self.data_dir().join("minecraft").join("game_rules.dat"))? {
             return Ok(Some(super::rules::GameRules::from_nbt(&root)));
         }
         let Some(level) = read_gzip_nbt(&self.dir.join("level.dat"))? else { return Ok(None) };
@@ -1584,7 +1660,7 @@ impl WorldStorage {
     }
 
     fn stats_path(&self, uuid: uuid::Uuid) -> PathBuf {
-        self.dir.join("stats").join(format!("{uuid}.json"))
+        self.players_dir("stats").join(format!("{uuid}.json"))
     }
 
     /// The main scoreboard (`data/minecraft/scoreboard.dat`, or `data/scoreboard.dat` of older
@@ -1605,7 +1681,7 @@ impl WorldStorage {
     /// (`data/paper/persistent_data_container.dat`), or the `BukkitValues` older Paper versions
     /// kept in `level.dat`.
     pub fn read_plugin_data(&self) -> Result<Option<Compound>> {
-        if let Some(root) = read_gzip_nbt(&self.dir.join("data").join("paper").join("persistent_data_container.dat"))? {
+        if let Some(root) = read_gzip_nbt(&self.data_dir().join("paper").join("persistent_data_container.dat"))? {
             return Ok(root.compound("data").cloned());
         }
         let Some(level) = read_gzip_nbt(&self.dir.join("level.dat"))? else { return Ok(None) };
@@ -1614,17 +1690,17 @@ impl WorldStorage {
 
     pub fn save_plugin_data(&self, data: &Compound) -> Result<()> {
         let root = Compound::new().with("data", Tag::Compound(data.clone())).with("DataVersion", Tag::Int(data_version()));
-        self.io.write_file(self.dir.join("data").join("paper").join("persistent_data_container.dat"), gzip_nbt(&root)?);
+        self.io.write_file(self.data_dir().join("paper").join("persistent_data_container.dat"), gzip_nbt(&root)?);
         Ok(())
     }
 
     pub fn save_game_rules(&self, rules: &super::rules::GameRules) -> Result<()> {
-        self.io.write_file(self.dir.join("data").join("minecraft").join("game_rules.dat"), gzip_nbt(&rules.to_nbt())?);
+        self.io.write_file(self.data_dir().join("minecraft").join("game_rules.dat"), gzip_nbt(&rules.to_nbt())?);
         Ok(())
     }
 
     fn player_path(&self, uuid: uuid::Uuid) -> PathBuf {
-        self.dir.join("playerdata").join(format!("{}.dat", uuid.hyphenated()))
+        self.players_dir("playerdata").join(format!("{}.dat", uuid.hyphenated()))
     }
 
     pub fn read_player(&self, uuid: uuid::Uuid) -> Result<Option<Compound>> {
@@ -2083,6 +2159,41 @@ mod tests {
         assert_eq!(storage.load_entities(pos).unwrap(), cow);
         assert_eq!(storage.read_player(player).unwrap().unwrap().i32("Score"), Some(3));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocks as 26.3 writes them, and as older versions did.
+    #[test]
+    fn block_states_are_saved_as_vanilla_does() {
+        let text = |s: &str| Tag::String(s.to_owned());
+        assert_eq!(state_nbt(blocks::default_state("minecraft:grass_block").unwrap()), text("minecraft:grass_block"));
+        let slab = blocks::with_property(blocks::default_state("minecraft:oak_slab").unwrap(), "type", "top").unwrap();
+        let properties = Compound::new().with("type", text("top")).with("waterlogged", text("false"));
+        assert_eq!(state_nbt(slab), Tag::Compound(Compound::new().with("id", text("minecraft:oak_slab")).with("properties", Tag::Compound(properties.clone()))));
+        assert_eq!(state_from_nbt(&state_nbt(slab)), Some(slab));
+        assert_eq!(state_from_nbt(&Tag::Compound(Compound::new().with("Name", text("minecraft:oak_slab")).with("Properties", Tag::Compound(properties)))), Some(slab));
+
+        // Both kinds in one list, which has values of one type only.
+        let mut section = Section::filled(slab, 0);
+        section.set(0, 0, 0, blocks::default_state("minecraft:stone").unwrap());
+        let saved = block_states_nbt(&section);
+        let palette = saved.list("palette").unwrap();
+        assert!(palette.iter().all(|t| t.as_compound().is_some()));
+        assert!(palette.contains(&Tag::Compound(Compound::new().with("", text("minecraft:stone")))));
+        let mut unknown = 0;
+        assert_eq!(Section { blocks: read_block_states(&saved, &mut unknown).unwrap(), ..section }.get(0, 0, 0), blocks::default_state("minecraft:stone").unwrap());
+        assert_eq!(unknown, 0);
+
+        // A chunk this server wrote in the old form is written anew.
+        let pos = ChunkPos::new(0, 0);
+        let mut nbt = chunk_to_nbt(&marked_chunk(pos, "minecraft:gold_block"));
+        let load = |nbt: &Compound| chunk_from_nbt(nbt, pos, -64, 384, true).unwrap().unwrap();
+        assert!(!load(&nbt).dirty);
+        let Some(Tag::List(sections)) = nbt.get_mut("sections") else { panic!() };
+        let section = sections.iter_mut().filter_map(Tag::as_compound_mut).find(|s| s.i32("Y") == Some(1)).unwrap();
+        section.insert("block_states", Tag::Compound(Compound::new().with("palette", Tag::List(vec![Tag::Compound(Compound::new().with("Name", text("minecraft:stone")))]))));
+        let old = load(&nbt);
+        assert!(old.dirty);
+        assert_eq!(old.get_block(0, 16, 0), blocks::default_state("minecraft:stone").unwrap());
     }
 
     #[test]

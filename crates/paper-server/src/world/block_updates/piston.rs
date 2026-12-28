@@ -14,6 +14,7 @@
 //! carry what stands on them sideways); players are moved by their own clients, which see
 //! the move too.
 
+use crate::world::storage::{state_from_nbt, state_nbt};
 use super::state::{block, block_id, default_state, get_bool, get_dir, kind, prop, set_bool, set_dir, with};
 use super::{flags, sound_source, Dir, Kind, Level, PosExt, UPDATE_LIMIT};
 use crate::world::chunk::ChunkPos;
@@ -63,29 +64,6 @@ fn key(pos: BlockPos) -> (i32, u8, u8) {
     (pos.y, (pos.z & 15) as u8, (pos.x & 15) as u8)
 }
 
-fn state_nbt(state: u32) -> Compound {
-    let mut c = Compound::new().with("Name", Tag::String(blocks::block_of_state(state).name.to_owned()));
-    let props = blocks::properties_of(state);
-    if !props.is_empty() {
-        let mut p = Compound::new();
-        for (k, v) in props {
-            p.insert(k, Tag::String(v.to_owned()));
-        }
-        c.insert("Properties", Tag::Compound(p));
-    }
-    c
-}
-
-fn state_from_nbt(c: &Compound) -> Option<u32> {
-    let mut state = blocks::default_state(c.string("Name")?)?;
-    for (k, v) in c.compound("Properties").map(|p| p.iter().collect::<Vec<_>>()).unwrap_or_default() {
-        if let Some(v) = v.as_str() {
-            state = with(state, k, v);
-        }
-    }
-    Some(state)
-}
-
 /// The moving block at `pos`, read from its block entity.
 pub fn moving_block(world: &World, pos: BlockPos) -> Option<MovingBlock> {
     let entity = world.chunks.get(&ChunkPos::of_block(pos.x, pos.z))?.block_entities.get(&key(pos))?;
@@ -94,7 +72,7 @@ pub fn moving_block(world: &World, pos: BlockPos) -> Option<MovingBlock> {
     }
     let progress_o = entity.f64("progress").unwrap_or(0.0) as f32;
     Some(MovingBlock {
-        moved_state: entity.compound("blockState").and_then(state_from_nbt).unwrap_or(blocks::AIR),
+        moved_state: entity.get("blockState").and_then(state_from_nbt).unwrap_or(blocks::AIR),
         direction: dir_from_index(entity.i32("facing").unwrap_or(0) as u8),
         extending: entity.bool("extending").unwrap_or(false),
         source: entity.bool("source").unwrap_or(false),
@@ -108,7 +86,7 @@ fn store_moving_block(world: &mut World, pos: BlockPos, moving: &MovingBlock) {
     let Some(chunk) = world.chunks.get_mut(&ChunkPos::of_block(pos.x, pos.z)) else { return };
     let entity = Compound::new()
         .with("id", Tag::String("minecraft:piston".into()))
-        .with("blockState", Tag::Compound(state_nbt(moving.moved_state)))
+        .with("blockState", state_nbt(moving.moved_state))
         .with("facing", Tag::Int(moving.direction.index() as i32))
         .with("progress", Tag::Float(moving.progress_o))
         .with("extending", Tag::Byte(moving.extending as i8))

@@ -227,20 +227,6 @@ pub fn set_map_id(stack: &mut ItemStack, id: i32) {
 
 const DECORATIONS: &str = "minecraft:map_decorations";
 
-/// A map item's components as vanilla saves them: `map_id` and `map_decorations`.
-pub(crate) fn item_components_to_nbt(stack: &ItemStack) -> Compound {
-    let mut out = Compound::new();
-    if let Some(id) = map_id(stack) {
-        out.insert("minecraft:map_id", Tag::Int(id));
-    }
-    if let Some(mut data) = component_data(stack, DECORATIONS) {
-        if let Ok(Some(tag)) = paper_nbt::read_network(&mut data, 1 << 16) {
-            out.insert(DECORATIONS, tag);
-        }
-    }
-    out
-}
-
 /// The targets an explorer map carries (`map_decorations`): key, type, x, z, rotation.
 fn targets(stack: &ItemStack) -> Vec<(String, i32, f64, f64, f64)> {
     let Some(mut data) = component_data(stack, DECORATIONS) else { return Vec::new() };

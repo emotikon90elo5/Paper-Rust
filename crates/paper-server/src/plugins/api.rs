@@ -132,7 +132,7 @@ fn world_info(w: &crate::world::World) -> Value {
             None => Value::Null,
         },
         // The world's folder (`level.dat`, `region`...), for `World#getWorldPath`.
-        "folder" => w.storage.as_ref().map_or(Value::Null, |s| Value::Str(s.dir.display().to_string())),
+        "folder" => w.storage.as_ref().map_or(Value::Null, |s| Value::Str(s.folder().display().to_string())),
         "spawn" => Value::List(vec![w.spawn.x.into(), w.spawn.y.into(), w.spawn.z.into()]),
         "spawn_yaw" => w.spawn_yaw,
         "time" => w.day_time,

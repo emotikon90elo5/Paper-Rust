@@ -2,7 +2,7 @@
 //! plugin host's readers of single components. The server itself holds components as their
 //! network bytes; [`schema`] describes how each of them is persisted.
 
-mod codec;
+pub(crate) mod codec;
 mod schema;
 mod snbt;
 mod stack;
@@ -120,6 +120,27 @@ pub fn component_from_nbt(name: &str, nbt: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     kind.encode(&Ctx::new(false), &tag, &mut out)?;
     Ok(out)
+}
+
+/// Gives every item in `tag` (a block entity, an entity, a player), which holds its components
+/// in this server's form, those of vanilla's too, so that vanilla and Paper can read the world.
+/// Reading takes this server's; others drop them when they save the item.
+pub(crate) fn add_vanilla_components(tag: &mut Compound) {
+    if tag.compound("paper-rs:components").is_some() {
+        if let Some(stack) = crate::server::playerdata::item_from_nbt(tag).0 {
+            if let Some(components) = stack::to_nbt(&Ctx::new(false), &stack, true).ok().and_then(|mut c| c.remove("components")) {
+                tag.insert("components", components);
+            }
+        }
+        return;
+    }
+    for value in tag.0.values_mut() {
+        match value {
+            Tag::Compound(c) => add_vanilla_components(c),
+            Tag::List(items) => items.iter_mut().filter_map(|t| if let Tag::Compound(c) = t { Some(c) } else { None }).for_each(add_vanilla_components),
+            _ => {}
+        }
+    }
 }
 
 /// Where an item keeps, in its custom data, what could not be read of it.
