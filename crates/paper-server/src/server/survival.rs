@@ -1409,6 +1409,11 @@ impl Server {
             self.throw_ender_eye(id, slot);
             return;
         }
+        // An empty map becomes a map of the place.
+        if name == "minecraft:map" {
+            self.use_empty_map(id, hand);
+            return;
+        }
         if name.ends_with("_spawn_egg") {
             self.use_spawn_egg_on_fluid(id, hand, yaw, pitch);
             return;

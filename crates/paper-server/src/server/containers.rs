@@ -63,6 +63,7 @@ pub enum MenuKind {
     Smithing { world: usize, pos: BlockPos },
     Grindstone { world: usize, pos: BlockPos },
     Loom { world: usize, pos: BlockPos },
+    Cartography { world: usize, pos: BlockPos },
 }
 
 /// Who a trading window trades with.
@@ -136,6 +137,7 @@ pub enum ContainerBlock {
     SmithingTable,
     Grindstone,
     Loom,
+    CartographyTable,
 }
 
 pub fn container_block(state: u32) -> Option<ContainerBlock> {
@@ -158,6 +160,7 @@ pub fn container_block(state: u32) -> Option<ContainerBlock> {
         "minecraft:smithing_table" => ContainerBlock::SmithingTable,
         "minecraft:grindstone" => ContainerBlock::Grindstone,
         "minecraft:loom" => ContainerBlock::Loom,
+        "minecraft:cartography_table" => ContainerBlock::CartographyTable,
         _ => return None,
     })
 }
@@ -426,6 +429,7 @@ impl Server {
             ContainerBlock::SmithingTable => (MenuKind::Smithing { world, pos }, "minecraft:smithing", "container.upgrade"),
             ContainerBlock::Grindstone => (MenuKind::Grindstone { world, pos }, "minecraft:grindstone", "container.grindstone_title"),
             ContainerBlock::Loom => (MenuKind::Loom { world, pos }, "minecraft:loom", "container.loom"),
+            ContainerBlock::CartographyTable => (MenuKind::Cartography { world, pos }, "minecraft:cartography_table", "container.cartography_table"),
             ContainerBlock::Furnace(recipe_type) => {
                 let (menu, title) = match recipe_type {
                     "minecraft:smoking" => ("minecraft:smoker", "container.smoker"),
@@ -463,6 +467,7 @@ impl Server {
             ContainerBlock::SmithingTable => "minecraft:interact_with_smithing_table",
             ContainerBlock::Grindstone => "minecraft:interact_with_grindstone",
             ContainerBlock::Loom => "minecraft:interact_with_loom",
+            ContainerBlock::CartographyTable => "minecraft:interact_with_cartography_table",
             ContainerBlock::EnchantingTable | ContainerBlock::Crafter => "",
         };
         if !stat.is_empty() {
@@ -675,7 +680,7 @@ impl Server {
             Some(MenuKind::Furnace { recipe_type, .. }) => Layout::furnace(recipe_type),
             Some(MenuKind::Crafter { .. }) => Layout::crafter(),
             Some(MenuKind::Mount { saddle, body, .. }) => Layout::mount(*saddle, *body, size.saturating_sub(2)),
-            Some(kind @ (MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. })) => super::stations::Station::of(kind).unwrap().0.layout(),
+            Some(kind @ (MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. })) => super::stations::Station::of(kind).unwrap().0.layout(),
         }
     }
 
@@ -687,7 +692,7 @@ impl Server {
             MenuKind::Container { world, positions } => positions.iter().flat_map(|p| self.container_items(*world, *p)).collect(),
             MenuKind::EnderChest => player.ender_items.clone(),
             MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } => menu.craft_grid.clone(),
-            MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } => menu.craft_grid.clone(),
+            MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. } => menu.craft_grid.clone(),
             MenuKind::Furnace { world, pos, .. } | MenuKind::Brewing { world, pos } => self.container_items(*world, *pos),
             MenuKind::Custom { id } => self.plugin_data.inventories.get(id).map(|i| i.items.clone()).unwrap_or_default(),
             MenuKind::Mount { world, id: mount, .. } => {
@@ -734,7 +739,7 @@ impl Server {
                 }
             }
             MenuKind::EnderChest => player.ender_items.clone_from_slice(&slots[..27]),
-            MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } | MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } => {
+            MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } | MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. } => {
                 if let Some(menu) = player.open_menu.as_mut() {
                     let n = menu.craft_grid.len();
                     menu.craft_grid.clone_from_slice(&slots[..n]);
@@ -960,6 +965,10 @@ impl Server {
                     self.send_menu_contents(viewer);
                 }
             }
+        }
+        // Maps taken from the grid are widened now.
+        if !result.crafted.is_empty() {
+            self.process_new_maps(id);
         }
         // Last, when everything is in its place and paid for: these run plugins, which may
         // close the window or make the player leave.

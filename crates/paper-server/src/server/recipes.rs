@@ -85,6 +85,9 @@ pub enum CraftingRecipe {
     Shapeless { id: String, ingredients: Vec<Ingredient>, result: ItemStack },
     /// Puts `material` with an `input` item; the result keeps the input's components.
     Transmute { id: String, input: Ingredient, material: Ingredient, result: ItemStack },
+    /// Copies of a map (one `input` and up to eight `material`s make that many and one of
+    /// the input), or (`extending`) a wider one: the input with eight materials around it.
+    Maps { id: String, input: Ingredient, material: Ingredient, extending: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -142,7 +145,7 @@ impl SmithingRecipe {
 impl CraftingRecipe {
     pub fn id(&self) -> &str {
         match self {
-            CraftingRecipe::Shaped { id, .. } | CraftingRecipe::Shapeless { id, .. } | CraftingRecipe::Transmute { id, .. } => id,
+            CraftingRecipe::Shaped { id, .. } | CraftingRecipe::Shapeless { id, .. } | CraftingRecipe::Transmute { id, .. } | CraftingRecipe::Maps { id, .. } => id,
         }
     }
 }
@@ -162,6 +165,8 @@ pub struct Recipes {
     smithing: Vec<SmithingRecipe>,
     /// Vanilla recipes plugins removed.
     removed: HashSet<String>,
+    /// The maps of the widest scale, which nothing widens.
+    pub widest_maps: crate::server::maps::WidestMaps,
 }
 
 /// Evaluates a `context_int_provider` (constants, arithmetic, the fast-cooking condition).
@@ -239,6 +244,16 @@ impl Recipes {
                     let ingredients: Option<Vec<Ingredient>> = v["ingredients"].as_array().map(|list| list.iter().map(Ingredient::parse).collect::<Option<Vec<_>>>()).unwrap_or(None);
                     if let (Some(ingredients), Some(result)) = (ingredients, result_stack(&v["result"])) {
                         r.crafting.push(CraftingRecipe::Shapeless { id, ingredients, result });
+                    }
+                }
+                "minecraft:crafting_transmute" if v["add_material_count_to_result"].as_bool() == Some(true) => {
+                    if let (Some(input), Some(material)) = (Ingredient::parse(&v["input"]), Ingredient::parse(&v["material"])) {
+                        r.crafting.push(CraftingRecipe::Maps { id, input, material, extending: false });
+                    }
+                }
+                "minecraft:crafting_special_mapextending" => {
+                    if let (Some(input), Some(material)) = (Ingredient::parse(&v["map"]), Ingredient::parse(&v["material"])) {
+                        r.crafting.push(CraftingRecipe::Maps { id, input, material, extending: true });
                     }
                 }
                 "minecraft:crafting_transmute" => {
@@ -351,7 +366,10 @@ impl Recipes {
         if grid.iter().all(Slot::is_empty) {
             return None;
         }
-        self.crafting_recipes().find_map(|recipe| matches(recipe, grid, size).map(|result| (recipe.id(), result)))
+        let widest = |s: &Slot| crate::server::maps::map_in(s).is_some_and(|id| self.widest_maps.read().contains(&id));
+        self.crafting_recipes()
+            .filter(|recipe| !matches!(recipe, CraftingRecipe::Maps { extending: true, .. } if grid.iter().any(widest)))
+            .find_map(|recipe| matches(recipe, grid, size).map(|result| (recipe.id(), result)))
     }
 
     /// Smelting (or `kind`) result for an input.
@@ -496,6 +514,21 @@ fn matches(recipe: &CraftingRecipe, grid: &[Slot], size: usize) -> Option<ItemSt
                 false
             }
             assign(&present, ingredients, &mut vec![false; ingredients.len()], 0).then(|| result.clone())
+        }
+        CraftingRecipe::Maps { input, material, extending: false, .. } => {
+            let (maps, materials): (Vec<&Slot>, Vec<&Slot>) = grid.iter().filter(|s| !s.is_empty()).partition(|s| input.matches(s));
+            if maps.len() != 1 || !(1..=8).contains(&materials.len()) || !materials.iter().all(|s| material.matches(s)) {
+                return None;
+            }
+            Some(maps[0].0.as_ref()?.with_count(1 + materials.len() as i32))
+        }
+        CraftingRecipe::Maps { input, material, extending: true, .. } => {
+            if size != 3 || !grid.iter().enumerate().all(|(i, s)| if i == 4 { input.matches(s) } else { material.matches(s) }) {
+                return None;
+            }
+            let map = grid[4].0.as_ref()?;
+            crate::server::maps::map_id(map)?;
+            Some(crate::server::maps::to_be_scaled(map))
         }
         CraftingRecipe::Transmute { input, material, result, .. } => {
             let present: Vec<&Slot> = grid.iter().filter(|s| !s.is_empty()).collect();

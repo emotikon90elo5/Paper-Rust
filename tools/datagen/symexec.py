@@ -355,6 +355,7 @@ class Evaluator:
         self.statics = {}
         self.class_state = {}       # name -> 'running' | 'done' | 'partial' | 'failed'
         self.sinks = {}             # (name, desc) -> (owners or None, handler)
+        self.models = {}            # (owner, name) -> handler(ev, recv, args), only when called
         self.always_run = {}        # (owner, name) -> unit label function
         self.hot_fields = set()
         self.hot_version = 0
@@ -1562,6 +1563,10 @@ class Evaluator:
 
         if (owner, name) in self.always_run:
             return self.always_run[(owner, name)](self, recv, name, desc, args)
+
+        model = self.models.get((owner, name))
+        if model is not None:
+            return model(self, recv, args)
 
         nh = self.native_jar_classes.get(owner)
         if nh is not None:

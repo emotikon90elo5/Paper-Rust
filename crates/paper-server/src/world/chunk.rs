@@ -510,6 +510,12 @@ impl Chunk {
         self.min_y + self.motion_blocking[(z << 4) | x] as i32
     }
 
+    /// World Y of the first free block above the highest block that is not air
+    /// (`WORLD_SURFACE`).
+    pub fn surface_y(&self, x: usize, z: usize) -> i32 {
+        self.min_y + self.world_surface[(z << 4) | x] as i32
+    }
+
     /// Sky light at a block; 15 above the world, 0 below it.
     pub fn sky_light_at(&self, x: usize, y: i32, z: usize) -> u8 {
         let rel = y - self.min_y + 16;

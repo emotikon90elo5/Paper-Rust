@@ -191,6 +191,8 @@ impl Server {
         let item = std::mem::replace(&mut h.item, Slot::EMPTY);
         let chance = h.drop_chance;
         e.metadata_dirty = true;
+        self.map_left_frame(world, id, &item);
+        let Some(e) = self.worlds[world].entities.get(&id) else { return };
         let (name, pos, label) = (e.info.name.clone(), e.pos, e.custom_name.clone());
         let by_creative = breaker.and_then(|b| self.players.get(&b)).is_some_and(|p| p.game_mode == GameMode::Creative);
         if !self.worlds[world].rules.bool("entity_drops") || by_creative {
@@ -217,13 +219,23 @@ impl Server {
         self.spawn_item(world, pos, stack, vel, 10);
     }
 
+    fn frame_item(&self, world: usize, id: i32) -> Slot {
+        match self.worlds[world].entities.get(&id).map(|e| &e.kind) {
+            Some(EntityKind::Hanging(h)) => h.item.clone(),
+            _ => Slot::EMPTY,
+        }
+    }
+
     /// Puts an item in a frame (one of it), with the sound of it unless `quiet`.
     pub fn set_frame_item(&mut self, world: usize, id: i32, item: Slot, sound_it: bool) {
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return };
         let EntityKind::Hanging(h) = &mut e.kind else { return };
-        h.item = one_of(&item);
+        let old = std::mem::replace(&mut h.item, one_of(&item));
         e.metadata_dirty = true;
         let (name, pos) = (e.info.name.clone(), e.pos);
+        if old != self.frame_item(world, id) {
+            self.map_left_frame(world, id, &old);
+        }
         if sound_it && !item.is_empty() {
             self.play_sound(world, pos, &sound(&name, "add_item"), category::NEUTRAL, 1.0, 1.0, None);
         }

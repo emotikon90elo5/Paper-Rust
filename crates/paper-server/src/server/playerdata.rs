@@ -77,6 +77,11 @@ pub fn item_to_nbt(slot: &Slot) -> Option<Compound> {
             .collect();
         let removed = stack.removed.iter().filter_map(|ty| Some(Tag::String(component_name(*ty)?.to_owned()))).collect();
         c.insert("paper-rs:components", Tag::Compound(Compound::new().with("added", Tag::List(added)).with("removed", Tag::List(removed))));
+        // The map's number and targets in vanilla's form too, so vanilla reads them.
+        let map = super::maps::item_components_to_nbt(stack);
+        if !map.is_empty() {
+            c.insert("components", Tag::Compound(map));
+        }
     }
     Some(c)
 }
@@ -100,6 +105,9 @@ pub fn item_from_nbt(c: &Compound) -> Slot {
                 stack.removed.push(ty);
             }
         }
+    } else if let Some(components) = c.compound("components") {
+        // Written by vanilla or Paper.
+        super::maps::item_components_from_nbt(&mut stack, components);
     }
     Slot(Some(stack))
 }

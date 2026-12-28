@@ -1098,6 +1098,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                 "smithing" => ("smithing_table", "minecraft:smithing", "container.upgrade"),
                 "grindstone" => ("grindstone", "minecraft:grindstone", "container.grindstone_title"),
                 "loom" => ("loom", "minecraft:loom", "container.loom"),
+                "cartography" => ("cartography_table", "minecraft:cartography_table", "container.cartography_table"),
                 other => bail!("no {other} menu"),
             };
             let there = server.worlds[world].block_at(pos.x, pos.y, pos.z).map_or("", |s| blocks::block_of_state(s).name);
@@ -1111,6 +1112,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
                 "smithing" => MenuKind::Smithing { world, pos },
                 "grindstone" => MenuKind::Grindstone { world, pos },
                 "loom" => MenuKind::Loom { world, pos },
+                "cartography" => MenuKind::Cartography { world, pos },
                 _ => MenuKind::Enchanting { world, pos },
             };
             let opened = server.open_menu(id, menu_kind, menu, paper_protocol::text::Component::translatable(title, vec![]));
@@ -1957,6 +1959,11 @@ fn crafting_recipe_value(recipe: &crate::server::recipes::CraftingRecipe) -> Val
         }
         CraftingRecipe::Shapeless { id, ingredients, result } => {
             bmap! { "key" => id.clone(), "type" => "shapeless", "ingredients" => Value::List(ingredients.iter().map(ingredient_value).collect()), "result" => item_value(&Slot(Some(result.clone()))) }
+        }
+        // Shown as the transmute they are nearest to: the result is the input itself.
+        CraftingRecipe::Maps { id, input, material, .. } => {
+            let result = input.0.first().map(|&item| paper_protocol::types::ItemStack::new(item, 1));
+            bmap! { "key" => id.clone(), "type" => "transmute", "input" => ingredient_value(input), "material" => ingredient_value(material), "result" => item_value(&Slot(result)) }
         }
         CraftingRecipe::Transmute { id, input, material, result } => {
             bmap! { "key" => id.clone(), "type" => "transmute", "input" => ingredient_value(input), "material" => ingredient_value(material), "result" => item_value(&Slot(Some(result.clone()))) }
