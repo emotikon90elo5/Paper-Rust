@@ -170,7 +170,7 @@ pub fn raw_brightness(world: &World, x: i32, y: i32, z: i32) -> i32 {
 /// mob may be in it ([`PASSABLE`]) and stand on it ([`STANDABLE`]).
 fn path_flags(state: u32) -> u8 {
     static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| (0..blocks::STATE_COUNT).map(|s| (passable_state(s) as u8 * PASSABLE) | (standable_state(s) as u8 * STANDABLE)).collect());
+    let table = TABLE.get_or_init(|| (0..blocks::STATE_COUNT).map(|s| (passable_state(s) as u8 * PASSABLE) | (standable_state(s) as u8 * STANDABLE) | super::doors::path_bits(s)).collect());
     table.get(state as usize).copied().unwrap_or(0)
 }
 
@@ -216,6 +216,22 @@ pub(super) fn walkable(world: &World, x: i32, y: i32, z: i32, height: i32) -> bo
     (0..height).all(|dy| passable(world, x, y + dy, z)) && standable(world, x, y, z)
 }
 
+/// [`walkable`] for a mob that may also go through the doors of `doors` (`DOOR_OPEN`,
+/// `DOOR_SHUT`): the bits of those in the way.
+fn walk_through(world: &World, x: i32, y: i32, z: i32, height: i32, doors: u8) -> Option<u8> {
+    let mut through = 0;
+    for dy in 0..height {
+        let flags = path_flags(world.block_at(x, y + dy, z)?);
+        if flags & (PASSABLE | doors) == 0 {
+            return None;
+        }
+        if flags & PASSABLE == 0 {
+            through |= flags;
+        }
+    }
+    standable(world, x, y, z).then_some(through)
+}
+
 #[derive(PartialEq)]
 struct Open {
     cost: f64,
@@ -236,8 +252,9 @@ impl PartialOrd for Open {
     }
 }
 
-/// A* over walkable blocks: steps, one-block climbs, drops of up to three blocks.
-pub fn find_path(world: &World, start: (i32, i32, i32), goal: (i32, i32, i32), height: i32, max_nodes: usize) -> Option<Vec<(i32, i32, i32)>> {
+/// A* over walkable blocks: steps, one-block climbs, drops of up to three blocks, and
+/// doorways (of the kinds in `doors`, see [`walk_through`]), straight through.
+pub fn find_path(world: &World, start: (i32, i32, i32), goal: (i32, i32, i32), height: i32, max_nodes: usize, doors: u8) -> Option<Vec<(i32, i32, i32)>> {
     let h = |n: (i32, i32, i32)| {
         let (dx, dy, dz) = ((n.0 - goal.0) as f64, (n.1 - goal.1) as f64, (n.2 - goal.2) as f64);
         (dx * dx + dy * dy + dz * dz).sqrt()
@@ -259,28 +276,35 @@ pub fn find_path(world: &World, start: (i32, i32, i32), goal: (i32, i32, i32), h
             break;
         }
         let g = best[&node];
+        // (A mob already in a doorway may leave it any way.)
+        let here = if node == start { 0 } else { world.block_at(node.0, node.1, node.2).map_or(0, path_flags) };
+        let here = if here & PASSABLE == 0 { here & (super::doors::DOOR_OPEN | super::doors::DOOR_SHUT | super::doors::DOOR_ALONG_X) } else { 0 };
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
             let (nx, nz) = (node.0 + dx, node.2 + dz);
             if dx != 0 && dz != 0 && !(walkable(world, node.0 + dx, node.1, node.2, height) && walkable(world, node.0, node.1, node.2 + dz, height)) {
                 continue;
             }
             let mut next = None;
-            if walkable(world, nx, node.1, nz, height) {
-                next = Some((nx, node.1, nz));
-            } else if passable(world, node.0, node.1 + height, node.2) && walkable(world, nx, node.1 + 1, nz, height) {
-                next = Some((nx, node.1 + 1, nz));
+            if let Some(through) = walk_through(world, nx, node.1, nz, height, doors) {
+                next = Some(((nx, node.1, nz), through));
+            } else if let Some(through) = walk_through(world, nx, node.1 + 1, nz, height, doors).filter(|_| passable(world, node.0, node.1 + height, node.2)) {
+                next = Some(((nx, node.1 + 1, nz), through));
             } else if (0..height).all(|dy| passable(world, nx, node.1 + dy, nz)) {
                 for drop in 1..=3 {
                     if !passable(world, nx, node.1 - drop, nz) {
                         break;
                     }
                     if walkable(world, nx, node.1 - drop, nz, height) {
-                        next = Some((nx, node.1 - drop, nz));
+                        next = Some(((nx, node.1 - drop, nz), 0));
                         break;
                     }
                 }
             }
-            let Some(n) = next else { continue };
+            let Some((n, through)) = next else { continue };
+            let askew = |door: u8| door & (super::doors::DOOR_OPEN | super::doors::DOOR_SHUT) != 0 && (dx != 0 && dz != 0 || (door & super::doors::DOOR_ALONG_X != 0) != (dx != 0));
+            if askew(here) || askew(through) {
+                continue;
+            }
             let step = if dx != 0 && dz != 0 { 1.414 } else { 1.0 } + if n.1 != node.1 { 0.5 } else { 0.0 };
             let cost = g + step;
             if best.get(&n).is_none_or(|b| cost < *b) {
@@ -513,6 +537,7 @@ impl Server {
             carried: None,
             creepy: false,
             stared_at: false,
+            can_break_doors: false,
             tamed: false,
             owner: None,
             sitting: false,
@@ -568,6 +593,7 @@ impl Server {
         }
         self.init_merchant(world, &name, pos, &mut mob, reason);
         self.init_zombie_villager(world, &name, pos, &mut mob);
+        self.init_door_breaker(world, &name, &mut mob);
         super::riding::randomize_horse(&name, &mut mob, &mut rng);
         let mut e = Entity::new(if info.name == super::dragon::DRAGON { self.reserve_entity_ids(9) } else { self.next_entity_id() }, info, pos, EntityKind::Mob(Box::new(mob)));
         e.yaw = rng.gen_range(0.0..360.0);
@@ -657,6 +683,7 @@ impl Server {
     pub(super) fn move_mobs(&mut self, world: usize) {
         let moving: crate::world::FastSet<i32> = self.moving.drain(..).collect();
         if moving.is_empty() {
+            self.tick_doors(world, &[]);
             return;
         }
         let mut entities = std::mem::take(&mut self.worlds[world].entities);
@@ -669,6 +696,7 @@ impl Server {
         };
         self.worlds[world].entities = entities;
         moved.sort_unstable_by_key(|(id, _)| *id);
+        let movers: Vec<i32> = moved.iter().map(|(id, _)| *id).collect();
         for (id, m) in moved {
             self.worlds[world].reindex_entity(id);
             let at = self.worlds[world].entities.get(&id).map(|e| e.pos);
@@ -692,6 +720,7 @@ impl Server {
                 }
             }
         }
+        self.tick_doors(world, &movers);
     }
 
     /// Fire, lava, drowning, the void, sunlight and suffocation. Returns true if the mob died.
@@ -1164,7 +1193,8 @@ impl Server {
                 }
                 // Found as it moves, in parallel with the other mobs (`travel`).
                 let budget = (follow * 16.0).clamp(64.0, 600.0) as usize;
-                brain.path_request = Some(crate::world::entity::PathRequest { from: start, to: end, height, max_nodes: budget });
+                let doors = super::doors::path_doors(&info.name, info.width, mob.can_break_doors);
+                brain.path_request = Some(crate::world::entity::PathRequest { from: start, to: end, height, max_nodes: budget, doors });
                 brain.path.clear();
                 brain.path_ticks = 0;
             }
@@ -1988,7 +2018,8 @@ pub(super) fn travel(w: &World, e: &mut Entity) -> Moved {
     // The path its AI asked for this tick (the costliest part of a mob's tick).
     if let EntityKind::Mob(mob) = &mut e.kind {
         if let Some(r) = mob.brain.path_request.take() {
-            mob.brain.path = find_path(w, r.from, r.to, r.height, r.max_nodes).unwrap_or_default();
+            mob.brain.path = find_path(w, r.from, r.to, r.height, r.max_nodes, r.doors).unwrap_or_default();
+            mob.brain.last_node = Some(r.from);
         }
     }
     let info = e.info;
@@ -2014,7 +2045,7 @@ pub(super) fn travel(w: &World, e: &mut Entity) -> Moved {
             let d = node.sub(e.pos);
             let reach = if info.width > 0.75 { info.width as f64 / 2.0 } else { 0.75 - info.width as f64 / 2.0 };
             if d.horizontal_length() < reach && (d.y.abs() < 1.0) {
-                mob.brain.path.remove(0);
+                mob.brain.last_node = Some(mob.brain.path.remove(0));
                 continue;
             }
             let target_yaw = (d.z.atan2(d.x).to_degrees() as f32) - 90.0;

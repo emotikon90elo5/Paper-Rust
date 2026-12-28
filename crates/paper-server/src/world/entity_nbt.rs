@@ -283,6 +283,9 @@ fn modelled_nbt(e: &Entity, dimension: &str) -> Option<Compound> {
             } else {
                 c.insert("IsBaby", Tag::Byte(mob.baby as i8));
             }
+            if mob.can_break_doors {
+                c.insert("CanBreakDoors", Tag::Byte(1));
+            }
             if e.info.name == "minecraft:sheep" {
                 c.insert("Color", Tag::Byte(mob.variant as i8));
                 c.insert("Sheared", Tag::Byte(mob.sheared as i8));
@@ -567,6 +570,7 @@ pub fn entity_from_nbt_in(id: i32, c: &Compound, dimension: &str) -> Option<Enti
                 carried: c.get("carriedBlockState").and_then(state_from_nbt),
                 creepy: false,
                 stared_at: false,
+                can_break_doors: c.bool("CanBreakDoors").unwrap_or(false),
                 tamed: c.bool("Tame").unwrap_or(false) || uuid_from(c.get("Owner")).is_some() && !crate::server::riding::is_horse(&info.name),
                 owner: uuid_from(c.get("Owner")),
                 sitting: c.bool("Sitting").unwrap_or(false),
@@ -708,6 +712,7 @@ mod tests {
             carried: None,
             creepy: false,
             stared_at: false,
+            can_break_doors: false,
             tamed: false,
             owner: None,
             sitting: false,

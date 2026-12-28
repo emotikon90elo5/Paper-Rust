@@ -1523,6 +1523,23 @@ pub fn on_entity_change_block(server: &mut Server, world: usize, entity: i32, po
     }
 }
 
+/// `EntityBreakDoorEvent`: a zombie is to break the door whose upper half is at `pos`. It is
+/// an `EntityChangeBlockEvent`, and heard by its listeners. Returns whether it goes ahead.
+pub fn on_entity_break_door(server: &mut Server, world: usize, entity: i32, pos: BlockPos) -> bool {
+    if !listens(server, "EntityChangeBlockEvent") || !server.worlds[world].entities.contains_key(&entity) {
+        return true;
+    }
+    let args = bmap! {
+        "entity" => entity_ref(server, entity),
+        "world" => server.worlds[world].name.clone(),
+        "x" => pos.x, "y" => pos.y, "z" => pos.z,
+    };
+    match fire(server, "EntityChangeBlockEvent", "event.entity_break_door", args) {
+        Some(result) => result.bool("cancelled") != Some(true),
+        None => true,
+    }
+}
+
 /// Fluids flowing (`Ask::Flow`), fired in one call: a `BlockFromToEvent` for each, from the
 /// fluid's block towards a face. Returns whether each may go ahead.
 pub fn on_flows(server: &mut Server, world: usize, flows: &[crate::world::block_updates::Ask]) -> Vec<bool> {

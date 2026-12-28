@@ -421,6 +421,8 @@ impl Server {
     /// there is a bed there.
     pub fn start_villager_sleeping(&mut self, world: usize, id: i32, head: BlockPos) -> bool {
         let Some(state) = self.bed_head(world, head) else { return false };
+        // The doors it came through are shut first (`SleepInBed.start`).
+        self.close_doors(world, id, None);
         let age = self.worlds[world].age;
         let Some(e) = self.worlds[world].entities.get_mut(&id) else { return false };
         e.pos = Vec3::new(head.x as f64 + 0.5, head.y as f64 + 0.6875, head.z as f64 + 0.5);

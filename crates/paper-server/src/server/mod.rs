@@ -29,6 +29,7 @@ mod mining;
 pub mod minecarts;
 pub mod containers;
 pub mod copper_golem;
+mod doors;
 pub mod attributes;
 pub mod effects;
 pub mod enchanting;
@@ -336,6 +337,7 @@ pub struct Server {
     pub trades: villagers::Trades,
     /// Where villagers, the monsters near them, beds and bells are (see [`village`]).
     pub(crate) village: village::Cache,
+    doors: doors::Memory,
     /// Crafting and smelting recipes from the vanilla data.
     pub recipes: Option<Arc<recipes::Recipes>>,
     /// `minecraft:damage_type` entries (death messages, exhaustion, difficulty scaling).
@@ -577,6 +579,7 @@ impl Server {
             loot: loot::LootTables::new(vanilla.clone()),
             trades: villagers::Trades::new(vanilla.clone()),
             village: Default::default(),
+            doors: Default::default(),
             recipes: vanilla.as_ref().map(|v| Arc::new(recipes::Recipes::load(v))),
             damage_types: survival::load_damage_types(vanilla.as_deref()),
             spawner_cache: Default::default(),

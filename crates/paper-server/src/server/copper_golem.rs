@@ -7,6 +7,7 @@
 //! becomes a statue. Items only ever change places within one tick.
 
 use super::containers::ContainerBlock;
+use super::doors::{DOOR_OPEN, DOOR_SHUT};
 use super::entities::{max_stack, same_item};
 use super::mobs::{find_path, SpawnReason};
 use super::survival::category;
@@ -22,6 +23,8 @@ use paper_protocol::types::Slot;
 use rand::Rng;
 
 pub const COPPER_GOLEM: &str = "minecraft:copper_golem";
+/// Copper golems go through doors (`setCanOpenDoors`).
+const DOORS: u8 = DOOR_OPEN | DOOR_SHUT;
 /// Where its poppy sits (`EQUIPMENT_SLOT_ANTENNA`, the saddle's place).
 const ANTENNA: usize = 7;
 /// `nextWeatheringTick`: not set yet, and waxed.
@@ -531,7 +534,7 @@ impl Server {
         let mut rng = rand::thread_rng();
         let from = (pos.x.floor() as i32, (pos.y + 0.01).floor() as i32, pos.z.floor() as i32);
         let to = (from.0 + rng.gen_range(-range..=range), from.1, from.2 + rng.gen_range(-range..=range));
-        let path = find_path(&self.worlds[world], from, to, 1, 64);
+        let path = find_path(&self.worlds[world], from, to, 1, 64, DOORS);
         if let (Some(path), Some(m)) = (path, self.worlds[world].entities.get_mut(&id).and_then(|e| e.mob_mut())) {
             m.brain.path = path;
             m.brain.path_ticks = 0;
@@ -547,7 +550,7 @@ impl Server {
         let (pos, width, height) = (e.pos, e.info.width as f64, e.info.height as f64);
         let from = (pos.x.floor() as i32, (pos.y + 0.01).floor() as i32, pos.z.floor() as i32);
         let w = &self.worlds[world];
-        let path = find_path(w, from, (chest.x, chest.y, chest.z), 1, 1000);
+        let path = find_path(w, from, (chest.x, chest.y, chest.z), 1, 1000, DOORS);
         // Where the path ends it must reach the chest and see one of its sides.
         let end = path.as_ref().and_then(|p| p.last()).map_or(pos, |n| Vec3::new(n.0 as f64 + 0.5, n.1 as f64, n.2 as f64 + 0.5));
         let eye = Vec3::new(end.x, end.y + height / 2.0, end.z);
