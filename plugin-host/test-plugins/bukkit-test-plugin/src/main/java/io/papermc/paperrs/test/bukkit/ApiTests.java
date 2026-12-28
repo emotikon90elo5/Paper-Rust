@@ -157,6 +157,7 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "specialmetas" -> this.specialMetas((Player) sender);
                 case "itemformat" -> this.itemFormat((Player) sender);
                 case "blockstates" -> this.blockStates((Player) sender);
+                case "componentforms" -> this.dataComponents((Player) sender);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1446,6 +1447,84 @@ final class ApiTests implements Listener, CommandExecutor {
         check(failures, ItemStack.of(Material.APPLE, 2).equals(((org.bukkit.block.Barrel) ((org.bukkit.inventory.meta.BlockStateMeta) packed.getItemMeta())
             .getBlockState()).getInventory().getItem(1)), "packed barrel");
         report(player, "blockstates", failures);
+    }
+
+    /** Sets a component, sends the item through bytes and reads the value back. */
+    private <T> void component(final List<String> failures, final io.papermc.paper.datacomponent.DataComponentType.Valued<T> type, final T value) {
+        try {
+            final ItemStack item = ItemStack.of(Material.STICK);
+            item.setData(type, value);
+            final ItemStack read = ItemStack.deserializeBytes(item.serializeAsBytes());
+            final T back = read.getData(type);
+            check(failures, value.equals(back) && read.equals(item), type.getKey().getKey() + " " + value + " " + back);
+        } catch (RuntimeException e) {
+            failures.add(type.getKey().getKey() + ": " + e);
+        }
+    }
+
+    private void dataComponents(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.MINIMUM_ATTACK_CHARGE, 0.5f);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.POTION_DURATION_SCALE, 2f);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.MAP_ID, io.papermc.paper.datacomponent.item.MapId.mapId(4));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.OMINOUS_BOTTLE_AMPLIFIER, io.papermc.paper.datacomponent.item.OminousBottleAmplifier.amplifier(3));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DYED_COLOR, io.papermc.paper.datacomponent.item.DyedItemColor.dyedItemColor().color(org.bukkit.Color.LIME).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ENCHANTABLE, io.papermc.paper.datacomponent.item.Enchantable.enchantable(12));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.VILLAGER_FOOD, io.papermc.paper.datacomponent.item.VillagerFood.villagerFood(4));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.NOTE_BLOCK_SOUND, net.kyori.adventure.key.Key.key("entity.cat.ambient"));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.BREAK_SOUND, net.kyori.adventure.key.Key.key("item.shield.break"));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.RECIPES, List.of(net.kyori.adventure.key.Key.key("bread")));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.STORED_ENCHANTMENTS,
+            io.papermc.paper.datacomponent.item.ItemEnchantments.itemEnchantments().add(org.bukkit.enchantments.Enchantment.MENDING, 1).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DAMAGE_TYPE, org.bukkit.damage.DamageType.CACTUS);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.INSTRUMENT, org.bukkit.MusicInstrument.PONDER_GOAT_HORN);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PROVIDES_TRIM_MATERIAL, org.bukkit.inventory.meta.trim.TrimMaterial.GOLD);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PAINTING_VARIANT, org.bukkit.Art.KEBAB);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.VILLAGER_VARIANT, org.bukkit.entity.Villager.Type.DESERT);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WOLF_VARIANT, org.bukkit.entity.Wolf.Variant.WOODS);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.CAT_VARIANT, org.bukkit.entity.Cat.Type.BLACK);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FROG_VARIANT, org.bukkit.entity.Frog.Variant.WARM);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PIG_VARIANT, org.bukkit.entity.Pig.Variant.COLD);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.DYE, org.bukkit.DyeColor.LIGHT_BLUE);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PARROT_VARIANT, org.bukkit.entity.Parrot.Variant.CYAN);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.RABBIT_VARIANT, org.bukkit.entity.Rabbit.Type.THE_KILLER_BUNNY);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.TROPICAL_FISH_PATTERN, org.bukkit.entity.TropicalFish.Pattern.STRIPEY);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.AXOLOTL_VARIANT, org.bukkit.entity.Axolotl.Variant.BLUE);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FOOD,
+            io.papermc.paper.datacomponent.item.FoodProperties.food().nutrition(3).saturation(1.5f).canAlwaysEat(true).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_COOLDOWN,
+            io.papermc.paper.datacomponent.item.UseCooldown.useCooldown(2f).cooldownGroup(net.kyori.adventure.key.Key.key("a:b")).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WEAPON,
+            io.papermc.paper.datacomponent.item.Weapon.weapon().itemDamagePerAttack(2).disableBlockingForSeconds(1f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_EFFECTS,
+            io.papermc.paper.datacomponent.item.UseEffects.useEffects().canSprint(true).speedMultiplier(0.5f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ATTACK_ANIMATION,
+            io.papermc.paper.datacomponent.item.SwingAnimation.swingAnimation().type(io.papermc.paper.datacomponent.item.SwingAnimation.Animation.STAB).duration(9).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.ATTACK_RANGE, io.papermc.paper.datacomponent.item.AttackRange.attackRange().maxReach(4f).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.REPAIRABLE, io.papermc.paper.datacomponent.item.Repairable.repairable(
+            io.papermc.paper.registry.set.RegistrySet.keySet(io.papermc.paper.registry.RegistryKey.ITEM, List.of(
+                io.papermc.paper.registry.TypedKey.create(io.papermc.paper.registry.RegistryKey.ITEM, net.kyori.adventure.key.Key.key("stone"))))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.PROVIDES_BANNER_PATTERNS,
+            io.papermc.paper.registry.set.RegistrySet.keySet(io.papermc.paper.registry.RegistryKey.BANNER_PATTERN, List.of(
+                io.papermc.paper.registry.TypedKey.create(io.papermc.paper.registry.RegistryKey.BANNER_PATTERN, net.kyori.adventure.key.Key.key("creeper")))));
+        final org.bukkit.FireworkEffect effect = org.bukkit.FireworkEffect.builder().with(org.bukkit.FireworkEffect.Type.STAR).withColor(org.bukkit.Color.RED).trail(true).build();
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FIREWORK_EXPLOSION, effect);
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.FIREWORKS,
+            io.papermc.paper.datacomponent.item.Fireworks.fireworks().flightDuration(2).addEffect(effect).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.TRIM, io.papermc.paper.datacomponent.item.ItemArmorTrim.itemArmorTrim(
+            new org.bukkit.inventory.meta.trim.ArmorTrim(org.bukkit.inventory.meta.trim.TrimMaterial.GOLD, org.bukkit.inventory.meta.trim.TrimPattern.WILD)).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.SUSPICIOUS_STEW_EFFECTS, io.papermc.paper.datacomponent.item.SuspiciousStewEffects.suspiciousStewEffects()
+            .add(io.papermc.paper.potion.SuspiciousEffectEntry.create(org.bukkit.potion.PotionEffectType.SPEED, 30)).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WRITABLE_BOOK_CONTENT,
+            io.papermc.paper.datacomponent.item.WritableBookContent.writeableBookContent().addPage("one").build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.WRITTEN_BOOK_CONTENT,
+            io.papermc.paper.datacomponent.item.WrittenBookContent.writtenBookContent("Title", "Alice").addPage(Component.text("page")).build());
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.CONTAINER,
+            io.papermc.paper.datacomponent.item.ItemContainerContents.containerContents(List.of(ItemStack.empty(), ItemStack.of(Material.DIRT, 2))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.BUNDLE_CONTENTS,
+            io.papermc.paper.datacomponent.item.BundleContents.bundleContents(List.of(ItemStack.of(Material.STONE, 3))));
+        this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_REMAINDER, io.papermc.paper.datacomponent.item.UseRemainder.useRemainder(ItemStack.of(Material.BOWL)));
+        report(player, "componentforms", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

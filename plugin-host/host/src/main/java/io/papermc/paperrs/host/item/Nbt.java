@@ -168,6 +168,27 @@ public final class Nbt {
         }
     }
 
+    /** Reads one unnamed tag of any type (the network form). */
+    public static Object readTag(final byte[] bytes) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            return readPayload(in, in.readUnsignedByte(), 0);
+        } catch (IOException e) {
+            throw new UncheckedIOException("malformed NBT", e);
+        }
+    }
+
+    /** The inverse of {@link #readTag(byte[])}. */
+    public static byte[] writeTag(final Object tag) {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeByte(typeOf(tag));
+            writePayload(out, tag);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return bytes.toByteArray();
+    }
+
     private static Object readPayload(final DataInputStream in, final int type, final int depth) throws IOException {
         if (depth > MAX_DEPTH) {
             throw new IOException("NBT nested too deeply");

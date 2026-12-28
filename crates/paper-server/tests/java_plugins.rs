@@ -400,6 +400,8 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
     expect_line(&mut alice, "itemformat: ok");
     alice.command("apitest blockstates");
     expect_line(&mut alice, "blockstates: ok");
+    alice.command("apitest componentforms");
+    expect_line(&mut alice, "componentforms: ok");
 
     // Attributes of players and mobs.
     alice.command("apitest attributes");
