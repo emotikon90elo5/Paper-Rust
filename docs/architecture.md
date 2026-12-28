@@ -187,6 +187,13 @@ block update.
 * The Nether and the End are separate worlds in CraftBukkit's layout: `<world>_nether` with
   its regions in `DIM-1/`, `<world>_the_end` with `DIM1/`, each with its own `level.dat`.
   Player data only lives in the main world.
+* A world that vanilla or Paper made since 26.1 is used in the layout it has
+  (`world::dimension_files`): every dimension in `<world>/dimensions/<namespace>/<name>`, with
+  `data/` for what `level.dat` used to say, and players in `<world>/players`. Fields this server
+  does not know stay in the files.
+* Items carry this server's own form of their components (`paper-rs:components`, quick to
+  read) and vanilla's (`components`), which others read; items without the first are
+  translated when they are loaded.
 
 Loading is part of the load-or-generate job on the workers. Every write goes through the
 chunk I/O thread. Until a chunk or player file is written it stays in a pending table that

@@ -319,6 +319,13 @@ What works:
   pattern item) in the dye's colour, up to six layers. Plugins see `PrepareResultEvent`,
   `PrepareSmithingEvent`, `PrepareGrindstoneEvent` and the stonecutter and loom select
   events, and open these windows (`openStonecutter`, `openSmithingTable`, ...).
+* **Shulker boxes, bundles and copper chests**: shulker boxes open, keep what they hold as
+  items and are dyed and set by dispensers; bundles are filled and emptied in the inventory;
+  copper chests open, oxidise, and are waxed and scraped.
+* **Maps**: empty maps become maps that are drawn as their holder walks, are widened, copied
+  and locked (crafting or cartography table), hang in item frames, and take banner marks;
+  cartographers and treasure chests offer explorer maps. Plugins draw on them
+  (`MapView`, `MapRenderer`). They are saved in vanilla's format.
 * **Redstone with items and entities**: hoppers move items between containers (furnace
   sides and chest boats included), pick up dropped items and lock when powered; droppers and dispensers
   fire on a rising signal (also from above), droppers into containers in front of them,
@@ -326,7 +333,8 @@ What works:
   pressure plates (wooden, stone, weighted) are pressed by players, mobs and items;
   comparators read container contents; redstone primes TNT.
 * **Dimensions**: the Nether and the End as separate worlds in CraftBukkit's layout
-  (`world_nether/DIM-1`, `world_the_end/DIM1`; `allow-nether` in `server.properties`,
+  (`world_nether/DIM-1`, `world_the_end/DIM1`, which Paper converts when it starts), or, in a
+  world vanilla or Paper made since 26.1, where they are (`world/dimensions/minecraft`; `allow-nether` in `server.properties`,
   `allow-end` in `config/paper-rs.toml`). Nether portals are lit with flint and steel or fire
   charges, take players across after vanilla's delay with coordinates scaled by eight, and
   lead to an existing portal nearby or a new one built like vanilla's; frames that break put
@@ -374,7 +382,10 @@ What works:
 * **Saving**: chunks in region files, entities (mobs, items, arrows, ...) in
   `entities/` region files, `level.dat`, game rules, player data (inventory, ender chest,
   experience, ...) and statistics (`stats/<uuid>.json`) in vanilla's layout, autosave,
-  `/save-all`, saving on shutdown.
+  `/save-all`, saving on shutdown. Worlds go to and from Paper 26.3 with their blocks,
+  items and what those hold, entities and players. Chunks saved by versions of this server
+  from before December 28, 2026 have blocks in a form Paper takes for air: load and save
+  them here once before opening the world in Paper.
 * **Players**: movement and seeing each other, chat, game modes, creative inventory,
   operators, whitelist and bans, the player list.
 * **Statistics**: counted as players walk, swim, climb, fly, fall, ride, jump, mine, place,
@@ -655,34 +666,30 @@ What works:
 
 Not yet:
 
-* Sculk: wardens sniff out players but not other mobs, their hits do not disable shields, and
-  plugins hear no target events for them; `bounce` vibrations are taken to have
-  `hit_ground`'s frequency.
-* Gameplay: minecarts can be neither ridden nor broken. Villagers do not breed, sleep, gather at bells, farm or call iron golems, there are no
-  zombie villagers to cure, and explorer maps are not offered (this server has no maps yet,
-  so cartographers offer their other trades). Withers have no boss bar and do not fly or shoot skulls, and copper golems only wander.
-  Shulker boxes and copper chests cannot be opened, and players cannot fill or empty bundles.
-  Wind charges come only from dispensers, and their bursts do not work doors, buttons or levers.
-* Statistics of what the server does not do yet (raids, note blocks, bells,
-  cauldrons, cakes, flower pots, ...) stay at zero, and items count as
-  used or broken only when placed, eaten or drunk, thrown, used as spawn eggs, buckets or
-  bottles, or worn out as tools.
+* Gameplay: raids and sieges (so vindicators do not break doors), the experimental minecart
+  movement, comparator output from minecarts. Minecarts with command blocks and spawners only
+  roll, and the blast of a TNT minecart does not spare rails. Villagers do not compost or use
+  bone meal, and their children do not play. Pointed dripstone does not fill cauldrons, bells
+  do not reveal raiders, note blocks under player heads have no sound of their own, and copper blocks
+  other than chests do not oxidise.
+* Statistics of what the server does not do yet (raids, ...) stay at zero.
 * Plugin API: plugins' own chunk generators and biome providers (block populators get the
   classic `populate(World, Random, Chunk)` call only), amplified and large-biome
-  worlds, registry and tag lifecycle events,
-  dialogs, signed chat messages, entity AI goals, the data component API
-  for components without plain values, the remaining special item metas (map views,
-  the block entity data of items, entity snapshots of spawn eggs, ...), inventories of other block types and anvil and enchanting views, villager
-  inventories, sleeping and zombifying villagers, and vanilla-format item serialization
-  (`ItemStack.serialize` uses Paper-RS's own form). Block data answers its
+  worlds, registry events other than enchantments' and dialogs', dialogs while a player is
+  still joining, items in dialogs beyond their names and lore, signed chat messages, vanilla's
+  own mob goals, parts of the data component API (adventure-mode predicates, attribute
+  modifiers, consumables, tools, weapons, equippables, potion contents, profiles and a few
+  others; `getData` answers only what a stack itself sets), entity snapshots of spawn eggs,
+  inventories of lecterns, jukeboxes, chiseled bookshelves, decorated pots and shelves,
+  villager inventories, `createExplorerMap` and `BlockData#getMapColor`, and items serialized
+  by older Minecraft versions (there are no data fixers). Block data answers its
   properties, sound groups, `rotate` and `mirror`, and `isSupported` for blocks that need no
   support and for torches, ladders, carpets, pressure plates, rails, repeaters, comparators,
   redstone wire, doors, levers, buttons and tripwire hooks; its other questions about block
   behaviour (collision shapes, map colours, ...) are not answered yet.
   Chunk snapshots answer the biomes' own temperatures, without vanilla's adjustment for
   height.
-  Events not fired yet include mobs catching fire in fire blocks, `VehicleUpdateEvent`,
-  vehicle collisions, and minecarts' own events (minecarts do nothing yet).
+  Events not fired yet include mobs catching fire in fire blocks.
   Methods that are not implemented throw an `UnsupportedOperationException` that names
   them. Plugins without an api-version (written for 1.12 or older) are loaded without
   Paper's legacy conversion.
