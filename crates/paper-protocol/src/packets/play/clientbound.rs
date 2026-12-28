@@ -2366,3 +2366,93 @@ packet! {
         duration: VarInt,
     }
 }
+
+/// A marker on a map (`MapDecoration`): a `map_decoration_type` id, where it is on the map
+/// (-128 to 127), which way it points (sixteenths of a turn) and its name (a component in
+/// NBT form).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecoration {
+    pub kind: i32,
+    pub x: i8,
+    pub y: i8,
+    pub rot: i8,
+    pub name: Option<Tag>,
+}
+
+/// A rectangle of a map's colours (`MapItemSavedData.MapPatch`), rows of `width`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapPatch {
+    pub x: u8,
+    pub y: u8,
+    pub width: u8,
+    pub height: u8,
+    pub colors: Vec<u8>,
+}
+
+/// News about a map (`ClientboundMapItemDataPacket`): all of its markers, if they changed,
+/// and a patch of its colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapItemData {
+    pub map_id: i32,
+    pub scale: i8,
+    pub locked: bool,
+    pub decorations: Option<Vec<MapDecoration>>,
+    pub patch: Option<MapPatch>,
+}
+
+packet_id!(MapItemData = play::clientbound::MAP_ITEM_DATA);
+
+impl Encode for MapItemData {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.put_varint(self.map_id);
+        w.put_u8(self.scale as u8);
+        w.put_bool(self.locked);
+        w.put_bool(self.decorations.is_some());
+        if let Some(decorations) = &self.decorations {
+            w.put_list(decorations, |w, d| {
+                w.put_varint(d.kind);
+                w.put_u8(d.x as u8);
+                w.put_u8(d.y as u8);
+                w.put_u8(d.rot as u8);
+                w.put_bool(d.name.is_some());
+                if let Some(name) = &d.name {
+                    w.put_nbt(name);
+                }
+            });
+        }
+        match &self.patch {
+            Some(p) if p.width > 0 => {
+                w.put_u8(p.width);
+                w.put_u8(p.height);
+                w.put_u8(p.x);
+                w.put_u8(p.y);
+                w.put_varint(p.colors.len() as i32);
+                w.put_slice(&p.colors);
+            }
+            _ => w.put_u8(0),
+        }
+    }
+}
+
+impl Decode for MapItemData {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let (map_id, scale, locked) = (r.varint()?, r.i8()?, r.bool()?);
+        let decorations = if r.bool()? {
+            Some(r.list(1024, |r| {
+                let (kind, x, y, rot) = (r.varint()?, r.i8()?, r.i8()?, r.i8()?);
+                let name = if r.bool()? { r.nbt()? } else { None };
+                Ok(MapDecoration { kind, x, y, rot, name })
+            })?)
+        } else {
+            None
+        };
+        let width = r.u8()?;
+        let patch = if width > 0 {
+            let (height, x, y) = (r.u8()?, r.u8()?, r.u8()?);
+            Some(MapPatch { x, y, width, height, colors: r.byte_array(16384)?.to_vec() })
+        } else {
+            None
+        };
+        Ok(MapItemData { map_id, scale, locked, decorations, patch })
+    }
+}

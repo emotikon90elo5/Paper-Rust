@@ -38,6 +38,7 @@ pub mod effects;
 pub mod enchanting;
 pub mod entities;
 pub mod loot;
+pub mod maps;
 pub mod menu;
 pub mod mobs;
 pub mod variants;
@@ -350,6 +351,8 @@ pub struct Server {
     doors: doors::Memory,
     /// Crafting and smelting recipes from the vanilla data.
     pub recipes: Option<Arc<recipes::Recipes>>,
+    /// The maps (see [`maps`]).
+    pub maps: maps::MapStore,
     /// `minecraft:damage_type` entries (death messages, exhaustion, difficulty scaling).
     pub damage_types: HashMap<String, survival::DamageTypeInfo>,
     /// What each biome spawns, read from the vanilla data on demand.
@@ -598,6 +601,7 @@ impl Server {
             village: Default::default(),
             doors: Default::default(),
             recipes: vanilla.as_ref().map(|v| Arc::new(recipes::Recipes::load(v))),
+            maps: maps::MapStore::default(),
             damage_types: survival::load_damage_types(vanilla.as_deref()),
             spawner_cache: Default::default(),
             brewing_ingredients: HashMap::new(),
@@ -610,6 +614,11 @@ impl Server {
             deferred: Default::default(),
             status_dirty: true,
         };
+        // Maps live with the main world; crafting knows which of them are as wide as maps get.
+        server.maps = maps::MapStore::new(server.worlds.first().and_then(|w| w.storage.as_deref()));
+        if let Some(recipes) = &server.recipes {
+            server.maps.widest = recipes.widest_maps.clone();
+        }
         // The main scoreboard lives with the main world.
         let saved_board = server.worlds.first().and_then(|w| w.storage.as_ref()).map(|s| s.read_scoreboard());
         match saved_board {
@@ -883,6 +892,7 @@ impl Server {
             self.spawn_for_chunk_generation(world, pos);
         }
         self.sculk_chunk_loaded(world, pos);
+        self.prepare_explorer_loot(world, pos);
         crate::plugins::events::on_chunk_load(self, world, pos, fresh);
         if fresh {
             crate::plugins::events::on_chunk_populate(self, world, pos);
@@ -956,6 +966,7 @@ impl Server {
         phase!("dragon fights", self.tick_dragon_fights());
         phase!("sculk", self.tick_sculk());
         phase!("stats", self.tick_stats());
+        phase!("maps", self.tick_maps());
         phase!("player tracker", self.tick_tracker());
 
         if self.tick % 100 == 0 {
@@ -1151,6 +1162,7 @@ impl Server {
                 log::error!("Could not save the scoreboard: {e:#}");
             }
         }
+        self.save_maps();
         for world in &mut self.worlds {
             save_world_files(world, game_type, hardcore, &self.tick_pool);
         }
@@ -1179,6 +1191,9 @@ impl Server {
             return false;
         }
         let (game_type, hardcore) = (self.default_game_mode.id(), self.config.properties.hardcore);
+        if world == 0 {
+            self.save_maps();
+        }
         save_world_files(&mut self.worlds[world], game_type, hardcore, &self.tick_pool);
         let mut saved = true;
         if flush {

@@ -36,6 +36,8 @@ pub struct LootContext<'a> {
     pub in_open_water: Option<bool>,
     /// The biome at the origin, for `location_check`'s `biomes`.
     pub biome: Option<&'a str>,
+    /// Makes explorer maps; without it they stay blank.
+    pub explorer: Option<&'a super::maps::explore::Explorer>,
 }
 
 /// Cached, parsed loot tables.
@@ -126,7 +128,7 @@ impl LootTables {
         self.data.is_some()
     }
 
-    fn table(&self, id: &str) -> Option<Arc<Value>> {
+    pub(crate) fn table(&self, id: &str) -> Option<Arc<Value>> {
         if let Some(t) = self.cache.read().get(id) {
             return t.clone();
         }
@@ -358,9 +360,13 @@ impl LootTables {
                     *slot = Slot::EMPTY;
                 }
             }
-            // Explorer maps need maps, which this server does not keep yet: the stack stays
-            // a blank explorer map (and trades that require a located map drop out).
-            "minecraft:exploration_map" => {}
+            // Without a structure found the map stays blank, and the `filtered` modifier
+            // that follows in vanilla's data drops it.
+            "minecraft:exploration_map" => {
+                if let Some(explorer) = ctx.explorer {
+                    stacks.iter_mut().filter_map(|s| s.0.as_mut()).for_each(|stack| explorer.apply(f, stack));
+                }
+            }
             "minecraft:set_damage" => {
                 for stack in stacks.iter_mut().filter_map(|s| s.0.as_mut()) {
                     let Some(max) = paper_data::item_data::by_id(stack.item as u32).max_damage.filter(|m| *m > 0) else { continue };

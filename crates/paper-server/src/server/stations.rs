@@ -26,6 +26,7 @@ pub enum Station {
     Smithing,
     Grindstone,
     Loom,
+    Cartography,
 }
 
 impl Station {
@@ -36,6 +37,7 @@ impl Station {
             MenuKind::Smithing { world, pos } => Some((Station::Smithing, world, pos)),
             MenuKind::Grindstone { world, pos } => Some((Station::Grindstone, world, pos)),
             MenuKind::Loom { world, pos } => Some((Station::Loom, world, pos)),
+            MenuKind::Cartography { world, pos } => Some((Station::Cartography, world, pos)),
             _ => None,
         }
     }
@@ -44,7 +46,7 @@ impl Station {
     pub fn result_slot(self) -> usize {
         match self {
             Station::Stonecutter => 1,
-            Station::Grindstone => 2,
+            Station::Grindstone | Station::Cartography => 2,
             Station::Smithing | Station::Loom => 3,
         }
     }
@@ -55,6 +57,7 @@ impl Station {
             Station::Smithing => Layout::smithing(),
             Station::Grindstone => Layout::grindstone(),
             Station::Loom => Layout::loom(),
+            Station::Cartography => Layout::cartography(),
         }
     }
 
@@ -65,6 +68,7 @@ impl Station {
             Station::Smithing => "SMITHING",
             Station::Grindstone => "GRINDSTONE",
             Station::Loom => "LOOM",
+            Station::Cartography => "CARTOGRAPHY",
         }
     }
 }
@@ -334,6 +338,7 @@ impl Server {
                 }
             }
             Station::Grindstone => grind(&grid[0], &grid[1]),
+            Station::Cartography => self.cartography_result(&grid[0], &grid[1]),
             Station::Loom => {
                 let (Some(banner), Some(dye)) = (grid[0].0.as_ref(), grid[1].0.as_ref()) else { return Slot::EMPTY };
                 let (Some(pattern), Some(color)) = (choice, dye_color(dye.item)) else { return Slot::EMPTY };
@@ -462,7 +467,7 @@ impl Server {
             Station::Stonecutter => shrink(&mut slots[0]),
             Station::Smithing => slots.iter_mut().take(3).for_each(shrink),
             Station::Grindstone => slots[..2].fill(Slot::EMPTY),
-            Station::Loom => slots.iter_mut().take(2).for_each(shrink),
+            Station::Loom | Station::Cartography => slots.iter_mut().take(2).for_each(shrink),
         }
         // The next result, from what is left.
         let next_choice = match station {
@@ -495,6 +500,10 @@ impl Server {
                 self.send_near(world, pos, 64.0, None, &play::LevelEvent { event: 1042, pos, data: 0, global: false });
             }
             Station::Loom => self.play_sound(world, at, "minecraft:ui.loom.take_result", category::BLOCKS, 1.0, 1.0, None),
+            Station::Cartography => {
+                self.play_sound(world, at, "minecraft:ui.cartography_table.take_result", category::BLOCKS, 1.0, 1.0, None);
+                self.process_new_maps(id);
+            }
         }
         if matches!(station, Station::Stonecutter | Station::Smithing) {
             if let Some(name) = items::get(taken.item as u32).map(|i| i.name) {

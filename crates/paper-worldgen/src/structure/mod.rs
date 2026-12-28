@@ -930,13 +930,13 @@ impl Structures {
     /// structures): the nearest start among the ring positions of concentric-ring sets, or
     /// among the random-spread candidates in growing square rings of placement cells, out
     /// to `radius` cells. Returns (structure set, start chunk x, start chunk z).
-    pub(crate) fn locate(&self, gen: &WorldGenerator, structure: usize, x: i32, z: i32, radius: i32) -> Option<(usize, i32, i32)> {
+    pub(crate) fn locate(&self, gen: &WorldGenerator, structure: usize, x: i32, z: i32, radius: i32, wanted: &dyn Fn(&StructureStart) -> bool) -> Option<(usize, i32, i32)> {
         let sets: Vec<usize> = (0..self.sets.len()).filter(|&s| self.sets[s].possible && self.sets[s].entries.iter().any(|(i, _)| *i == structure)).collect();
         let dist = |px: i32, pz: i32| {
             let (dx, dz) = (px as f64 - x as f64, pz as f64 - z as f64);
             dx * dx + dz * dz
         };
-        let found_at = |set: usize, cx: i32, cz: i32| self.start(gen, set, cx, cz).is_some_and(|s| s.structure == structure);
+        let found_at = |set: usize, cx: i32, cz: i32| self.start(gen, set, cx, cz).is_some_and(|s| s.structure == structure && wanted(&s));
         let mut nearest: Option<(f64, (usize, i32, i32))> = None;
         for &set in &sets {
             if !matches!(self.sets[set].placement.kind, PlacementKind::ConcentricRings { .. }) {

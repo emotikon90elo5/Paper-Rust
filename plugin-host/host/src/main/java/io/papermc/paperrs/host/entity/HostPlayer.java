@@ -330,6 +330,11 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
     }
 
     @Override
+    public void sendMap(final org.bukkit.map.MapView map) {
+        this.server.call("map.send", this.args("id", map.getId()));
+    }
+
+    @Override
     public void kick(final @Nullable Component message, final PlayerKickEvent.Cause cause) {
         // The server tells plugins of the kick (PlayerKickEvent, PlayerQuitEvent): it is waited for.
         this.server.call("player.kick", this.args("reason", Components.toJson(message == null ? Component.translatable("multiplayer.disconnect.kicked") : message), "cause", cause.name()));

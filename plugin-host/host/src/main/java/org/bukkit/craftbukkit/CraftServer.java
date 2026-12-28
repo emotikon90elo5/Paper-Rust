@@ -266,6 +266,23 @@ public final class CraftServer extends AbstractServer {
 
     private final io.papermc.paperrs.host.world.BlockEdits blockEdits = new io.papermc.paperrs.host.world.BlockEdits(this);
 
+    private final io.papermc.paperrs.host.map.HostMaps maps = new io.papermc.paperrs.host.map.HostMaps(this::call, this::getWorld);
+
+    public io.papermc.paperrs.host.map.HostMaps maps() {
+        return this.maps;
+    }
+
+    @Override
+    public org.bukkit.map.MapView createMap(final World world) {
+        return this.maps.create(world);
+    }
+
+    @Override
+    @Deprecated
+    public org.bukkit.map.@Nullable MapView getMap(final int id) {
+        return this.maps.view(id);
+    }
+
     /** Block changes the main thread queued for the server. */
     public io.papermc.paperrs.host.world.BlockEdits blockEdits() {
         return this.blockEdits;

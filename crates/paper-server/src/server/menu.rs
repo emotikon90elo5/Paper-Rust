@@ -55,6 +55,9 @@ pub enum StationSlot {
     LoomBanner,
     LoomDye,
     LoomPattern,
+    /// A cartography table's map (0) and what goes with it (1): paper, an empty map or a
+    /// glass pane.
+    Cartography(usize),
 }
 
 /// Whether an item's `equippable` component lets this kind of entity wear it
@@ -114,6 +117,8 @@ pub enum MenuShape {
     Grindstone,
     /// A loom: banner, dye, banner pattern and the result.
     Loom,
+    /// A cartography table: a map, what goes with it and the result.
+    Cartography,
 }
 
 impl Layout {
@@ -234,6 +239,15 @@ impl Layout {
         Layout { kinds, main: 4..31, hotbar: 31..40, offhand: None, container: 0..4, crafting: None, furnace: None, kind: MenuShape::Loom }
     }
 
+    /// `CartographyTableMenu`: the map, paper or an empty map or a glass pane, the result.
+    pub fn cartography() -> Layout {
+        let mut kinds = vec![SlotKind::Normal; 39];
+        kinds[0] = SlotKind::Station(StationSlot::Cartography(0));
+        kinds[1] = SlotKind::Station(StationSlot::Cartography(1));
+        kinds[2] = SlotKind::Output;
+        Layout { kinds, main: 3..30, hotbar: 30..39, offhand: None, container: 0..3, crafting: None, furnace: None, kind: MenuShape::Cartography }
+    }
+
     pub fn merchant() -> Layout {
         let mut kinds = vec![SlotKind::Normal; 39];
         kinds[2] = SlotKind::Output;
@@ -350,6 +364,8 @@ impl Menu<'_> {
             SlotKind::Station(StationSlot::LoomBanner) => super::stations::is_banner(stack.item),
             SlotKind::Station(StationSlot::LoomDye) => super::stations::dye_color(stack.item).is_some(),
             SlotKind::Station(StationSlot::LoomPattern) => paper_data::item_data::banner_patterns(stack.item as u32).is_some(),
+            SlotKind::Station(StationSlot::Cartography(0)) => crate::server::maps::map_id(stack).is_some(),
+            SlotKind::Station(StationSlot::Cartography(_)) => paper_data::items::get(stack.item as u32).is_some_and(|i| matches!(i.name, "minecraft:paper" | "minecraft:map" | "minecraft:glass_pane")),
         }
     }
 
@@ -649,6 +665,19 @@ impl Menu<'_> {
                 if l.container.contains(&index) {
                     self.move_into(&mut item, player.clone(), true);
                 } else if let Some(slot) = (0..3).find(|i| self.may_place(*i, &item)) {
+                    self.move_into(&mut item, slot..slot + 1, false);
+                } else if l.main.contains(&index) {
+                    self.move_into(&mut item, l.hotbar.clone(), false);
+                } else {
+                    self.move_into(&mut item, l.main.clone(), false);
+                }
+            }
+            // `CartographyTableMenu.quickMoveStack`: maps and what goes with them into their
+            // slots, the rest between inventory and hotbar.
+            MenuShape::Cartography => {
+                if l.container.contains(&index) {
+                    self.move_into(&mut item, player.clone(), index == 2);
+                } else if let Some(slot) = (0..2).find(|i| self.may_place(*i, &item)) {
                     self.move_into(&mut item, slot..slot + 1, false);
                 } else if l.main.contains(&index) {
                     self.move_into(&mut item, l.hotbar.clone(), false);

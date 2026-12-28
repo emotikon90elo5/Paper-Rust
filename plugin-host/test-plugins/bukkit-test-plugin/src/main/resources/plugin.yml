@@ -15,6 +15,9 @@ commands:
   apitest:
     description: Exercises the plugin API (items, gui, chest, entities, offline, scoreboard)
     usage: /apitest <area>
+  maptest:
+    description: Exercises maps (createMap, renderers, MapInitializeEvent)
+    usage: /maptest <what>
   parity:
     description: Exercises what plugins expect of Paper's events
     usage: /parity <area>

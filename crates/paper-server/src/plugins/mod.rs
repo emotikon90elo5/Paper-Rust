@@ -25,6 +25,7 @@ pub mod api;
 pub mod attributes;
 mod block_support;
 pub mod bossbar;
+pub mod maps;
 pub mod entity;
 pub mod events;
 pub mod inventory;
@@ -716,6 +717,7 @@ pub fn reload(server: &mut Server) -> Result<()> {
     server.plugin_data.inventories.clear();
     server.reset_plugin_scoreboards();
     bossbar::clear(server);
+    maps::clear(server);
 
     log::info!("Reloading plugins: starting a new plugin host");
     server.plugin_data.reloading = true;
@@ -781,6 +783,7 @@ pub fn host_died(server: &mut Server, reason: &str) {
     server.plugin_data.inventories.clear();
     server.reset_plugin_scoreboards();
     bossbar::clear(server);
+    maps::clear(server);
     match server.config.paper.plugins.on_host_crash {
         OnHostCrash::Shutdown => {
             log::error!("The plugin host stopped unexpectedly ({reason}). Stopping the server so plugins that protect the world are not silently missing.");

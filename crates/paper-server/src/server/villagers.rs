@@ -6,6 +6,7 @@
 //! Their homes, days, farming, families and golems are in `server::village`, zombie
 //! villagers in `server::zombie_villagers`.
 
+use super::maps::explore::{Explorer, Owner};
 use super::containers::{MenuKind, MerchantRef};
 use super::effects::ActiveEffect;
 use super::entities::{max_stack, same_item};
@@ -215,7 +216,7 @@ impl Trades {
 
     /// A `trade_set`: `amount` different trades picked at random from it (fewer when not
     /// enough of them work out for this merchant).
-    pub fn roll(&self, set: &str, merchant: &Merchant, loot: &LootTables, rng: &mut impl Rng) -> Vec<Offer> {
+    pub fn roll(&self, set: &str, merchant: &Merchant, loot: &LootTables, rng: &mut impl Rng, explorer: Option<&Explorer>) -> Vec<Offer> {
         let Some(v) = self.json("trade_set", set) else { return Vec::new() };
         let amount = super::loot::number(&v["amount"], rng).max(0.0) as usize;
         let mut candidates = Vec::new();
@@ -223,7 +224,7 @@ impl Trades {
         let mut out = Vec::new();
         while out.len() < amount && !candidates.is_empty() {
             let id = candidates.remove(rng.gen_range(0..candidates.len()));
-            if let Some(offer) = self.trade(&id, merchant, loot, rng) {
+            if let Some(offer) = self.trade(&id, merchant, loot, rng, explorer) {
                 out.push(offer);
             }
         }
@@ -232,7 +233,7 @@ impl Trades {
 
     /// One `villager_trade`, or `None` when it is not for this merchant or its item
     /// modifiers discarded the item (an explorer map that found nothing).
-    pub fn trade(&self, id: &str, merchant: &Merchant, loot: &LootTables, rng: &mut impl Rng) -> Option<Offer> {
+    pub fn trade(&self, id: &str, merchant: &Merchant, loot: &LootTables, rng: &mut impl Rng, explorer: Option<&Explorer>) -> Option<Offer> {
         let v = self.json("villager_trade", id)?;
         if let Some(p) = v.get("merchant_predicate") {
             if !merchant_matches(p, merchant) {
@@ -246,7 +247,7 @@ impl Trades {
         };
         let mut slot = Slot(Some(trade_stack(&v["gives"])?));
         if let Some(modifier) = v.get("given_item_modifier") {
-            loot.apply(modifier, &LootContext::default(), rng, std::slice::from_mut(&mut slot));
+            loot.apply(modifier, &LootContext { explorer, ..Default::default() }, rng, std::slice::from_mut(&mut slot));
         }
         let mut result = slot.0.filter(|s| s.count > 0)?;
         // Enchanted goods cost more (`additional_trade_cost`), treasure twice as much.
@@ -262,6 +263,26 @@ impl Trades {
         let xp = v["xp"].as_i64().unwrap_or(1) as i32;
         let multiplier = v["reputation_discount"].as_f64().unwrap_or(0.0) as f32;
         Some(Offer::new(wants, additional, result, max_uses, xp, multiplier))
+    }
+
+    /// The `exploration_map` modifiers of the trades these sets may give a merchant.
+    fn exploration_modifiers(&self, sets: &[String], merchant: &Merchant) -> Vec<Value> {
+        let mut out = Vec::new();
+        for set in sets {
+            let Some(v) = self.json("trade_set", set) else { continue };
+            let mut candidates = Vec::new();
+            self.resolve(&v["trades"], &mut candidates, 0);
+            for id in candidates {
+                let Some(trade) = self.json("villager_trade", &id) else { continue };
+                if trade.get("merchant_predicate").is_some_and(|p| !merchant_matches(p, merchant)) {
+                    continue;
+                }
+                let mut found = Vec::new();
+                super::maps::explore::modifiers(&trade["given_item_modifier"], &mut found);
+                out.extend(found.into_iter().cloned());
+            }
+        }
+        out
     }
 
     /// The trade sets of a merchant at a level: a villager's profession level, or all of a
@@ -340,7 +361,13 @@ impl Server {
         }
         let snapshot = m.clone();
         let mut rng = rand::thread_rng();
-        let rolled: Vec<Offer> = Trades::sets_for(&name, &snapshot, snapshot.level).iter().flat_map(|set| self.trades.roll(set, &snapshot, &self.loot, &mut rng)).collect();
+        if !self.explorer_trades_ready(world, id, &name, &snapshot, snapshot.level) {
+            // Still looking for what its explorer maps will show: nothing to offer yet.
+            return Vec::new();
+        }
+        let explorer = self.trade_explorer(world, id);
+        let mut rolled: Vec<Offer> = Trades::sets_for(&name, &snapshot, snapshot.level).iter().flat_map(|set| self.trades.roll(set, &snapshot, &self.loot, &mut rng, Some(&explorer))).collect();
+        self.keep_explorer_maps(explorer, rolled.iter_mut().map(|o| &mut o.result));
         // Set first, so plugins asking for the offers during the event do not roll again.
         if let Some(m) = merchant_mut(&mut self.worlds[world], id) {
             m.offers = Some(Vec::new());
@@ -753,6 +780,27 @@ impl Server {
         self.play_sound(world, pos, sound, category::NEUTRAL, 1.0, 1.0, None);
     }
 
+    fn trade_at(&self, world: usize, id: i32) -> BlockPos {
+        self.worlds[world].entities.get(&id).map_or(BlockPos::new(0, 0, 0), |e| BlockPos::new(e.pos.x.floor() as i32, e.pos.y.floor() as i32, e.pos.z.floor() as i32))
+    }
+
+    /// What makes the explorer maps of a villager's trades.
+    fn trade_explorer(&self, world: usize, id: i32) -> Explorer {
+        self.explorer(world, Owner::Entity(world, id), self.trade_at(world, id))
+    }
+
+    /// Whether the structures the explorer maps of a level's trades point at are found;
+    /// starts looking for them.
+    fn explorer_trades_ready(&self, world: usize, id: i32, name: &str, merchant: &Merchant, level: i32) -> bool {
+        let modifiers = self.trades.exploration_modifiers(&Trades::sets_for(name, merchant, level), merchant);
+        modifiers.is_empty() || self.search_ahead(world, Owner::Entity(world, id), self.trade_at(world, id), &modifiers.iter().collect::<Vec<_>>())
+    }
+
+    fn level_up_ready(&self, world: usize, id: i32) -> bool {
+        let Some(m) = merchant_of(&self.worlds[world], id) else { return true };
+        m.level >= 5 || self.explorer_trades_ready(world, id, VILLAGER, m, m.level + 1)
+    }
+
     /// `increaseMerchantCareer`: the next level, with new trades.
     pub fn level_up_villager(&mut self, world: usize, id: i32) {
         let Some(m) = self.worlds[world].entities.get(&id).and_then(|e| e.mob()).and_then(|m| m.merchant.as_deref()) else { return };
@@ -762,7 +810,9 @@ impl Server {
         let mut next = m.clone();
         next.level += 1;
         let mut rng = rand::thread_rng();
-        let rolled: Vec<Offer> = Trades::sets_for(VILLAGER, &next, next.level).iter().flat_map(|set| self.trades.roll(set, &next, &self.loot, &mut rng)).collect();
+        let explorer = self.trade_explorer(world, id);
+        let mut rolled: Vec<Offer> = Trades::sets_for(VILLAGER, &next, next.level).iter().flat_map(|set| self.trades.roll(set, &next, &self.loot, &mut rng, Some(&explorer))).collect();
+        self.keep_explorer_maps(explorer, rolled.iter_mut().map(|o| &mut o.result));
         if let Some(e) = self.worlds[world].entities.get_mut(&id) {
             if let Some(m) = e.mob_mut().and_then(|m| m.merchant.as_deref_mut()) {
                 m.level = next.level;
@@ -784,13 +834,15 @@ impl Server {
         let snapshot = m.clone();
         let mut rng = rand::thread_rng();
         let mut rolled = Vec::new();
+        let explorer = self.trade_explorer(world, id);
         for set in Trades::sets_for(&name, &snapshot, snapshot.level) {
-            for offer in self.trades.roll(&set, &snapshot, &self.loot, &mut rng) {
+            for offer in self.trades.roll(&set, &snapshot, &self.loot, &mut rng, Some(&explorer)) {
                 if rolled.len() < amount {
                     rolled.push(offer);
                 }
             }
         }
+        self.keep_explorer_maps(explorer, rolled.iter_mut().map(|o| &mut o.result));
         if rolled.is_empty() {
             return false;
         }
@@ -987,6 +1039,13 @@ impl Server {
         }
         if traded.is_some() {
             self.entity_event(world, id, 14);
+        }
+        // A cartographer levels up once what its new maps show is found.
+        if level_up && !self.level_up_ready(world, id) {
+            if let Some(m) = merchant_mut(&mut self.worlds[world], id) {
+                (m.level_up_pending, m.level_up_timer) = (true, 5);
+            }
+            (level_up, regenerate) = (false, false);
         }
         if level_up {
             self.level_up_villager(world, id);
@@ -1289,7 +1348,7 @@ mod tests {
         let Some((trades, loot)) = trades() else { return };
         let mut rng = rand::thread_rng();
         let farmer = Merchant::new("minecraft:plains", "minecraft:farmer");
-        let offers = trades.roll("minecraft:farmer/level_1", &farmer, &loot, &mut rng);
+        let offers = trades.roll("minecraft:farmer/level_1", &farmer, &loot, &mut rng, None);
         assert_eq!(offers.len(), 2, "farmers start with two trades");
         let emerald = items::id("minecraft:emerald").unwrap() as i32;
         assert!(offers.iter().all(|o| o.cost_a.item == emerald || o.result.item == emerald));
@@ -1297,7 +1356,7 @@ mod tests {
 
         // Librarians sell enchanted books priced by their enchantment, with a book.
         let librarian = Merchant::new("minecraft:plains", "minecraft:librarian");
-        let book = trades.trade("minecraft:librarian/1/emerald_and_book_enchanted_book", &librarian, &loot, &mut rng).expect("an enchanted book trade");
+        let book = trades.trade("minecraft:librarian/1/emerald_and_book_enchanted_book", &librarian, &loot, &mut rng, None).expect("an enchanted book trade");
         assert_eq!(items::get(book.result.item as u32).unwrap().name, "minecraft:enchanted_book");
         assert!(!super::super::enchanting::read_enchantments(&book.result, "minecraft:stored_enchantments").is_empty());
         assert!((2..=64).contains(&book.cost_a.count), "{}", book.cost_a.count);
@@ -1307,7 +1366,7 @@ mod tests {
 
         // Armorers enchant diamond armour; the levels add to the price.
         let armorer = Merchant::new("minecraft:plains", "minecraft:armorer");
-        let chestplate = trades.trade("minecraft:armorer/5/emerald_enchanted_diamond_chestplate", &armorer, &loot, &mut rng).expect("an enchanted chestplate");
+        let chestplate = trades.trade("minecraft:armorer/5/emerald_enchanted_diamond_chestplate", &armorer, &loot, &mut rng, None).expect("an enchanted chestplate");
         assert!((21..=35).contains(&chestplate.cost_a.count), "{}", chestplate.cost_a.count);
         assert!(!super::super::enchanting::read_enchantments(&chestplate.result, "minecraft:enchantments").is_empty());
         // Smiths share trades through a tag inside their own.
@@ -1317,13 +1376,13 @@ mod tests {
 
         // Some trades are only for some villager types.
         let snowy = Merchant::new("minecraft:snow", "minecraft:cartographer");
-        assert!(trades.trade("minecraft:cartographer/2/emerald_and_compass_village_desert_map", &snowy, &loot, &mut rng).is_none());
+        assert!(trades.trade("minecraft:cartographer/2/emerald_and_compass_village_desert_map", &snowy, &loot, &mut rng, None).is_none());
 
         // Wandering traders buy water bottles (a component on the cost).
         let trader = Merchant::new("minecraft:plains", "minecraft:none");
-        let water = trades.trade("minecraft:wandering_trader/water_bottle_emerald", &trader, &loot, &mut rng).unwrap();
+        let water = trades.trade("minecraft:wandering_trader/water_bottle_emerald", &trader, &loot, &mut rng, None).unwrap();
         assert_eq!(water.cost_a.components.len(), 1);
-        let all: Vec<Offer> = Trades::sets_for(WANDERING_TRADER, &trader, 1).iter().flat_map(|s| trades.roll(s, &trader, &loot, &mut rng)).collect();
+        let all: Vec<Offer> = Trades::sets_for(WANDERING_TRADER, &trader, 1).iter().flat_map(|s| trades.roll(s, &trader, &loot, &mut rng, None)).collect();
         assert_eq!(all.len(), 9);
     }
 

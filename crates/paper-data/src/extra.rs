@@ -761,3 +761,38 @@ type HashMap<K, V> = StdHashMap<K, V, foldhash::fast::RandomState>;
         }
     }
 }
+
+/// The colour of every block state on a map (`tools/datagen/map_colors.py`).
+pub mod map_colors {
+    use serde_json::Value;
+    use std::sync::OnceLock;
+
+    struct Tables {
+        /// `MapColor` id by block state id.
+        states: Vec<u8>,
+        /// RGB by `MapColor` id.
+        colors: Vec<u32>,
+    }
+
+    fn tables() -> &'static Tables {
+        static T: OnceLock<Tables> = OnceLock::new();
+        T.get_or_init(|| {
+            let v: Value = serde_json::from_str(include_str!("../../../data/26.3/map_colors.json")).expect("map_colors.json");
+            let runs: Vec<u64> = v["states"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+            let states = runs.chunks_exact(2).flat_map(|r| std::iter::repeat_n(r[0] as u8, r[1] as usize)).collect();
+            let colors = v["colors"].as_array().unwrap().iter().map(|c| c.as_u64().unwrap_or(0) as u32).collect();
+            Tables { states, colors }
+        })
+    }
+
+    /// The `MapColor` id of a block state (0: none, the block does not show).
+    #[inline]
+    pub fn of_state(state: u32) -> u8 {
+        tables().states.get(state as usize).copied().unwrap_or(0)
+    }
+
+    /// The RGB value of a `MapColor` id.
+    pub fn rgb(id: u8) -> u32 {
+        tables().colors.get(id as usize).copied().unwrap_or(0)
+    }
+}

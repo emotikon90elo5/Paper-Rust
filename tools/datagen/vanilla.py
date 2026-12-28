@@ -37,7 +37,7 @@ ROOT = "minecraft:root"
 class BlockInfo:
     __slots__ = ("name", "cls", "hardness", "blast_resistance", "is_air", "replaceable",
                  "has_collision", "has_block_entity", "light_const", "overrides_fluid_state",
-                 "overrides_collision", "light_fn", "sound", "overrides_sound", "overrides_survival", "notes")
+                 "overrides_collision", "light_fn", "sound", "overrides_sound", "overrides_survival", "map_color", "notes")
 
     def __init__(self, name):
         self.name = name
@@ -55,6 +55,7 @@ class BlockInfo:
         self.sound = None                   # SoundType of the properties, see _sound_type
         self.overrides_sound = None         # the block picks its sound type per state
         self.overrides_survival = None      # the block cannot stay just anywhere (canSurvive)
+        self.map_color = None               # props dict -> (id, rgb) | None
         self.notes = []
 
 
@@ -124,6 +125,7 @@ def analyse(zf, log=None, lazy_init=False):
         return VOID
 
     ev.sinks[EDS_SINK] = (frozenset([EDS]), on_serializer)
+    ev.models[("net/minecraft/world/level/block/Block", "defaultMapColor")] = lambda ev_, recv, args: _default_map_color(ev_, recv)
 
     if log:
         log("walking Bootstrap.bootStrap() ...")
@@ -535,6 +537,42 @@ def _light_fn(ev, lam):
     return fn
 
 
+def map_color_value(ev, value):
+    """(id, rgb) of a ``MapColor`` object, or ``None``."""
+    v = ev.force(value)
+    if not isinstance(v, Obj):
+        return None
+    i, rgb = ev.force(v.fields.get("id")), ev.force(v.fields.get("col"))
+    if not isinstance(i, int) or not isinstance(rgb, int):
+        return None
+    return int(i), int(rgb)
+
+
+def _map_color_fn(ev, lam):
+    """Evaluate a block's map-colour function for one state (properties as strings)."""
+    def fn(props):
+        try:
+            v = ev.invoke_lambda(lam, lam.sam, "(Ljava/lang/Object;)Ljava/lang/Object;",
+                                 [_synthetic_state(props)])
+            return map_color_value(ev, v)
+        except Abort:
+            return None
+    return fn
+
+
+def _default_map_color(ev, recv):
+    """`BlockBehaviour.defaultMapColor()`: the map colour of a block's default state. The
+    state objects are not evaluated, so the block's function is given one with the values
+    the default states of its callers (logs: upright) have."""
+    block = ev.force(recv)
+    props = ev.force(block.fields.get("properties")) if isinstance(block, Obj) else None
+    fn = ev.force(props.fields.get("mapColor")) if isinstance(props, Obj) else None
+    if not isinstance(fn, Lambda):
+        return Unknown("Lnet/minecraft/world/level/material/MapColor;", "defaultMapColor of an unknown block")
+    state = _synthetic_state({"axis": "y", "waterlogged": "false"})
+    return ev.invoke_lambda(fn, fn.sam, "(Ljava/lang/Object;)Ljava/lang/Object;", [state])
+
+
 def _declares_between(cp, cls, base, name, desc):
     """Does ``cls`` or an ancestor below ``base`` declare the method?"""
     n = cls
@@ -605,6 +643,9 @@ def _blocks_and_items(ev, run, out):
             v = _num(ev, props.fields.get(fld, default))
             if v is not None:
                 setattr(info, attr, bool(v))
+        mc = ev.force(props.fields.get("mapColor"))
+        if isinstance(mc, Lambda):
+            info.map_color = _map_color_fn(ev, mc)
         le = ev.force(props.fields.get("lightEmission"))
         if isinstance(le, Lambda):
             try:

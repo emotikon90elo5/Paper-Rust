@@ -220,6 +220,16 @@ offers with a pattern item.
 python3 -I tools/datagen/item_providers.py /home/user/upstream/mcmeta/summary data/26.3
 ```
 
+### `map_colors.json`
+
+Written by `map_colors.py`, with the evaluator of `extract.py`: the `MapColor` of every
+block state (each block's `Properties.mapColor` function evaluated per state) and the colours
+themselves.
+
+```sh
+python3 -I tools/datagen/map_colors.py --jar /home/user/upstream/vanilla/jar/server.jar --data data/26.3
+```
+
 ### `block_api.json`
 
 Written by `block_api.py`, with the evaluator of `extract.py` (see its docstring):

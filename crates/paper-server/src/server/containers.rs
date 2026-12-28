@@ -64,6 +64,7 @@ pub enum MenuKind {
     Smithing { world: usize, pos: BlockPos },
     Grindstone { world: usize, pos: BlockPos },
     Loom { world: usize, pos: BlockPos },
+    Cartography { world: usize, pos: BlockPos },
 }
 
 /// Who a trading window trades with.
@@ -77,11 +78,11 @@ pub enum MerchantRef {
 
 /// Vanilla's `LootTable.fill`: the loot goes into random empty slots, with stacks split up
 /// to spread over the free space. A non-zero `seed` makes the result repeatable.
-pub fn fill_with_loot(loot: &super::loot::LootTables, table: &str, seed: i64, items: &mut [Slot]) {
+pub fn fill_with_loot(loot: &super::loot::LootTables, table: &str, seed: i64, items: &mut [Slot], explorer: Option<&super::maps::explore::Explorer>) {
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     let mut rng = if seed == 0 { rand::rngs::StdRng::from_entropy() } else { rand::rngs::StdRng::seed_from_u64(seed as u64) };
-    let mut stacks: Vec<Slot> = loot.roll_with(table, &super::loot::LootContext::default(), &mut rng);
+    let mut stacks: Vec<Slot> = loot.roll_with(table, &super::loot::LootContext { explorer, ..Default::default() }, &mut rng);
     let mut free: Vec<usize> = (0..items.len()).filter(|i| items[*i].is_empty()).collect();
     free.shuffle(&mut rng);
     // `shuffleAndSplitItems`.
@@ -138,6 +139,7 @@ pub enum ContainerBlock {
     Grindstone,
     Loom,
     ShulkerBox,
+    CartographyTable,
 }
 
 pub fn container_block(state: u32) -> Option<ContainerBlock> {
@@ -160,6 +162,7 @@ pub fn container_block(state: u32) -> Option<ContainerBlock> {
         "minecraft:smithing_table" => ContainerBlock::SmithingTable,
         "minecraft:grindstone" => ContainerBlock::Grindstone,
         "minecraft:loom" => ContainerBlock::Loom,
+        "minecraft:cartography_table" => ContainerBlock::CartographyTable,
         name if name.ends_with("shulker_box") => ContainerBlock::ShulkerBox,
         _ => return None,
     })
@@ -269,7 +272,9 @@ impl Server {
         nbt.remove("LootTable");
         nbt.remove("LootTableSeed");
         let mut items = self.container_items(world, pos);
-        fill_with_loot(&self.loot, &table, seed, &mut items);
+        let explorer = self.explorer(world, super::maps::explore::Owner::Block(world, pos), pos);
+        fill_with_loot(&self.loot, &table, seed, &mut items, Some(&explorer));
+        self.keep_explorer_maps_in(explorer, &mut items);
         self.set_container_items(world, pos, &items);
     }
 
@@ -319,7 +324,9 @@ impl Server {
         // A loot chest broken before anyone opened it drops its loot.
         if let Some(table) = nbt.string("LootTable").filter(|_| spills) {
             let mut items = vec![Slot::EMPTY; storage_size(old).max(1)];
-            fill_with_loot(&self.loot, table, nbt.i64("LootTableSeed").unwrap_or(0), &mut items);
+            let explorer = self.explorer(world, super::maps::explore::Owner::Block(world, pos), pos);
+            fill_with_loot(&self.loot, table, nbt.i64("LootTableSeed").unwrap_or(0), &mut items, Some(&explorer));
+            self.keep_explorer_maps_in(explorer, &mut items);
             for stack in items.into_iter().filter(|s| !s.is_empty()) {
                 self.pop_resource(world, pos, stack);
             }
@@ -463,6 +470,7 @@ impl Server {
             ContainerBlock::SmithingTable => (MenuKind::Smithing { world, pos }, "minecraft:smithing", "container.upgrade"),
             ContainerBlock::Grindstone => (MenuKind::Grindstone { world, pos }, "minecraft:grindstone", "container.grindstone_title"),
             ContainerBlock::Loom => (MenuKind::Loom { world, pos }, "minecraft:loom", "container.loom"),
+            ContainerBlock::CartographyTable => (MenuKind::Cartography { world, pos }, "minecraft:cartography_table", "container.cartography_table"),
             ContainerBlock::Furnace(recipe_type) => {
                 let (menu, title) = match recipe_type {
                     "minecraft:smoking" => ("minecraft:smoker", "container.smoker"),
@@ -474,6 +482,11 @@ impl Server {
         };
         let title = custom_name.unwrap_or_else(|| Component::translatable(title, vec![]));
         if let MenuKind::Container { positions, .. } = &menu_kind {
+            // A treasure map's treasure is still being looked for: the chest stays shut
+            // for this click.
+            if !positions.iter().fold(true, |ready, p| self.explorer_loot_ready(world, *p) && ready) {
+                return true;
+            }
             for p in positions.clone() {
                 self.unpack_loot(world, p);
             }
@@ -501,6 +514,7 @@ impl Server {
             ContainerBlock::SmithingTable => "minecraft:interact_with_smithing_table",
             ContainerBlock::Grindstone => "minecraft:interact_with_grindstone",
             ContainerBlock::Loom => "minecraft:interact_with_loom",
+            ContainerBlock::CartographyTable => "minecraft:interact_with_cartography_table",
             ContainerBlock::EnchantingTable | ContainerBlock::Crafter => "",
         };
         if !stat.is_empty() {
@@ -715,7 +729,7 @@ impl Server {
             Some(MenuKind::Furnace { recipe_type, .. }) => Layout::furnace(recipe_type),
             Some(MenuKind::Crafter { .. }) => Layout::crafter(),
             Some(MenuKind::Mount { saddle, body, .. }) => Layout::mount(*saddle, *body, size.saturating_sub(2)),
-            Some(kind @ (MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. })) => super::stations::Station::of(kind).unwrap().0.layout(),
+            Some(kind @ (MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. })) => super::stations::Station::of(kind).unwrap().0.layout(),
         }
     }
 
@@ -727,7 +741,7 @@ impl Server {
             MenuKind::Container { world, positions } => positions.iter().flat_map(|p| self.container_items(*world, *p)).collect(),
             MenuKind::EnderChest => player.ender_items.clone(),
             MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } => menu.craft_grid.clone(),
-            MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } => menu.craft_grid.clone(),
+            MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. } => menu.craft_grid.clone(),
             MenuKind::Furnace { world, pos, .. } | MenuKind::Brewing { world, pos } => self.container_items(*world, *pos),
             MenuKind::Custom { id } => self.plugin_data.inventories.get(id).map(|i| i.items.clone()).unwrap_or_default(),
             MenuKind::Mount { world, id: mount, .. } => {
@@ -774,7 +788,7 @@ impl Server {
                 }
             }
             MenuKind::EnderChest => player.ender_items.clone_from_slice(&slots[..27]),
-            MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } | MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } => {
+            MenuKind::CraftingTable | MenuKind::Enchanting { .. } | MenuKind::Anvil { .. } | MenuKind::Merchant { .. } | MenuKind::Stonecutter { .. } | MenuKind::Smithing { .. } | MenuKind::Grindstone { .. } | MenuKind::Loom { .. } | MenuKind::Cartography { .. } => {
                 if let Some(menu) = player.open_menu.as_mut() {
                     let n = menu.craft_grid.len();
                     menu.craft_grid.clone_from_slice(&slots[..n]);
@@ -1022,6 +1036,10 @@ impl Server {
         }
         if let Some(sound) = result.bundle {
             self.bundle_sound(id, sound);
+        }
+        // Maps taken from the grid are widened now.
+        if !result.crafted.is_empty() {
+            self.process_new_maps(id);
         }
         // Last, when everything is in its place and paid for: these run plugins, which may
         // close the window or make the player leave.

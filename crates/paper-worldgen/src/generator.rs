@@ -384,9 +384,32 @@ impl WorldGenerator {
         }
         let id = crate::data::full_id(structure);
         let index = self.structures.structure_index(&id)?;
-        let (set, cx, cz) = self.structures.locate(self, index, x, z, radius)?;
+        let (set, cx, cz) = self.structures.locate(self, index, x, z, radius, &|_| true)?;
         let (lx, ly, lz) = self.structures.locate_pos(set, cx, cz);
         Some(crate::structure::Located { structure: id, chunk_x: cx, chunk_z: cz, x: lx, y: ly, z: lz })
+    }
+
+    /// [`WorldGenerator::locate`] for explorer maps (`skipKnownStructures`): only
+    /// structures no map points to yet and that `(x, z)` is not inside of. The one found
+    /// counts as pointed to from now on (saved with its chunk).
+    pub fn locate_unexplored(&self, structure: &str, x: i32, z: i32, radius: i32) -> Option<crate::structure::Located> {
+        if !self.structures.enabled {
+            return None;
+        }
+        let id = crate::data::full_id(structure);
+        let index = self.structures.structure_index(&id)?;
+        let unexplored = |s: &crate::structure::StructureStart| s.references() < 1 && !s.bbox.intersects_xz(x, z, x, z);
+        let (set, cx, cz) = self.structures.locate(self, index, x, z, radius, &unexplored)?;
+        let (lx, ly, lz) = self.structures.locate_pos(set, cx, cz);
+        Some(crate::structure::Located { structure: id, chunk_x: cx, chunk_z: cz, x: lx, y: ly, z: lz })
+    }
+
+    /// Counts a structure found by [`WorldGenerator::locate_unexplored`] as known
+    /// (`addReference`).
+    pub fn mark_explored(&self, found: &crate::structure::Located) {
+        if let Some(start) = self.structure_starts(found.chunk_x, found.chunk_z).iter().find(|s| s.id() == found.structure) {
+            start.add_reference();
+        }
     }
 
     /// The chunks of the concentric rings a structure (strongholds) is placed on, in ring
