@@ -250,6 +250,10 @@ impl Server {
     /// Rolls a container's loot table (generated dungeon chests, ...) into its slots, as
     /// vanilla does the first time it is opened, reached by a hopper or broken.
     pub fn unpack_loot(&mut self, world: usize, pos: BlockPos) {
+        // (Hoppers ask every tick, and next to none has any.)
+        if self.block_entity_data(world, pos).is_none_or(|nbt| nbt.string("LootTable").is_none()) {
+            return;
+        }
         let (chunk, key) = Self::block_entity_key(pos);
         let Some(nbt) = self.worlds[world].chunks.get_mut(&chunk).and_then(|c| c.block_entities.get_mut(&key)) else { return };
         let Some(table) = nbt.string("LootTable").map(str::to_owned) else { return };
@@ -270,7 +274,11 @@ impl Server {
         let Some(state) = self.worlds[world].block_at(pos.x, pos.y, pos.z) else { return };
         let (chunk, key) = Self::block_entity_key(pos);
         let Some(c) = self.worlds[world].chunks.get_mut(&chunk) else { return };
-        c.block_entities.entry(key).or_insert_with(|| Compound::new().with("id", Tag::String(block_entity_id(state)))).insert(field, value);
+        if c.block_entities.contains_key(&key) {
+            c.block_entities.set(&key, field, value);
+        } else {
+            c.block_entities.insert(key, Compound::new().with("id", Tag::String(block_entity_id(state))).with(field, value));
+        }
         c.dirty = true;
     }
 
@@ -1002,17 +1010,7 @@ impl Server {
     pub(super) fn tick_furnaces(&mut self) {
         let Some(recipes) = self.recipes.clone() else { return };
         for world in 0..self.worlds.len() {
-            let furnaces: Vec<BlockPos> = self.worlds[world]
-                .chunks
-                .iter()
-                .flat_map(|(cpos, chunk)| {
-                    chunk.block_entities.iter().filter_map(move |((y, z, x), nbt)| {
-                        let id = nbt.string("id")?;
-                        matches!(id, "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace").then(|| BlockPos::new(cpos.x * 16 + *x as i32, *y, cpos.z * 16 + *z as i32))
-                    })
-                })
-                .collect();
-            for pos in furnaces {
+            for pos in self.worlds[world].ticking_block_entities(crate::world::block_entities::Ticking::Furnace, false) {
                 self.tick_furnace(world, pos, &recipes);
             }
         }
@@ -1022,8 +1020,15 @@ impl Server {
         let Some(state) = self.worlds[world].block_at(pos.x, pos.y, pos.z) else { return };
         let Some(ContainerBlock::Furnace(kind)) = container_block(state) else { return };
         let fast = kind != "minecraft:smelting";
-        let nbt = self.block_entity_data(world, pos).cloned().unwrap_or_default();
-        let (mut lit, mut lit_total, mut progress) = (nbt.i32("lit_time_remaining").unwrap_or(0), nbt.i32("lit_total_time").unwrap_or(0), nbt.i32("cooking_time_spent").unwrap_or(0));
+        let nbt = self.block_entity_data(world, pos);
+        let value = |key: &str| nbt.and_then(|n| n.i32(key)).unwrap_or(0);
+        let (mut lit, mut lit_total, mut progress) = (value("lit_time_remaining"), value("lit_total_time"), value("cooking_time_spent"));
+        // Most furnaces are cold, with nothing to smelt or no fuel: seen without reading
+        // their items.
+        let holds = |slot: i32| nbt.and_then(|n| n.list("Items")).unwrap_or(&[]).iter().any(|i| i.as_compound().and_then(|c| c.i32("Slot")) == Some(slot));
+        if lit <= 0 && progress == 0 && !(holds(0) && holds(1)) {
+            return;
+        }
         let mut items = self.container_items(world, pos);
         if lit <= 0 && progress == 0 && (items[0].is_empty() || items[1].is_empty()) {
             return;
@@ -1088,13 +1093,9 @@ impl Server {
     }
 
     fn send_furnace_data(&mut self, world: usize, pos: BlockPos) {
-        let nbt = self.block_entity_data(world, pos).cloned().unwrap_or_default();
-        let values = [
-            nbt.i32("lit_time_remaining").unwrap_or(0),
-            nbt.i32("lit_total_time").unwrap_or(0),
-            nbt.i32("cooking_time_spent").unwrap_or(0),
-            nbt.i32("cooking_total_time").unwrap_or(200),
-        ];
+        let nbt = self.block_entity_data(world, pos);
+        let value = |key: &str, default: i32| nbt.and_then(|n| n.i32(key)).unwrap_or(default);
+        let values = [value("lit_time_remaining", 0), value("lit_total_time", 0), value("cooking_time_spent", 0), value("cooking_total_time", 200)];
         for p in self.players.values() {
             if !self.menu_shows(p.open_menu.as_ref(), world, pos) {
                 continue;

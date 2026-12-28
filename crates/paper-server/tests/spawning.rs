@@ -151,3 +151,66 @@ fn slime_chunks_follow_the_seed() {
     ];
     assert_eq!(ours, java);
 }
+
+/// Mobs near a player count against that player's own cap (`LocalMobCapCalculator`): where 70
+/// monsters are about, no more spawn, though the cap of all players together has room; around
+/// a player who has none they still do.
+#[test]
+fn monsters_do_not_spawn_where_every_player_near_has_enough() {
+    use paper_protocol::packets::play;
+    use paper_server::server::commands::CommandSource;
+    use paper_server::world::entity::Vec3;
+    use std::time::{Duration, Instant};
+
+    let server = start_server(|c| {
+        c.properties.gamemode = paper_server::config::GameMode::Creative;
+        c.properties.view_distance = 8;
+        c.properties.simulation_distance = 8;
+    });
+    let mut bots: Vec<Client> = ["Crowded", "Lonely"].iter().map(|name| Client::join(server.port(), name)).collect();
+    for bot in &mut bots {
+        bot.expect::<play::PlayerPosition>();
+    }
+    server
+        .handle
+        .run(|s| {
+            s.worlds[0].daylight_cycle = false;
+            s.worlds[0].day_time = 18000;
+            // Nothing spawns before the monsters are in place.
+            s.dispatch_command(&CommandSource::Console, "gamerule spawn_mobs false");
+            s.dispatch_command(&CommandSource::Console, "tp Crowded 8.5 -60 8.5");
+            s.dispatch_command(&CommandSource::Console, "tp Lonely 808.5 -60 8.5");
+        })
+        .unwrap();
+    let mut wait = |what: &str, done: fn(&mut paper_server::server::Server) -> bool| {
+        let deadline = Instant::now() + 3 * TIMEOUT;
+        while server.handle.run(done) != Some(true) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            bots.iter_mut().for_each(|bot| {
+                bot.drain(Duration::from_millis(20));
+                bot.clear_backlog();
+            });
+        }
+    };
+    wait("the chunks", |s| [0, 50].iter().all(|cx| (-7..=7).all(|x: i32| (-7..=7).all(|z: i32| x * x + z * z > 49 || s.worlds[0].is_ready(ChunkPos::new(cx + x, z))))));
+    server
+        .handle
+        .run(|s| {
+            for i in 0..70 {
+                let id = s.spawn_mob(0, "minecraft:zombie", Vec3::new(38.5 + (i % 10) as f64, -60.0, 8.5 + (i / 10) as f64), SpawnReason::Command).unwrap();
+                s.worlds[0].entities.get_mut(&id).unwrap().flags.no_ai = true;
+            }
+            s.dispatch_command(&CommandSource::Console, "gamerule spawn_mobs true");
+        })
+        .unwrap();
+    /// Monsters around the player at x 8 and around the one at x 808.
+    fn monsters(s: &paper_server::server::Server) -> [usize; 2] {
+        [false, true].map(|far| s.worlds[0].entities.values().filter(|e| e.info.category == "MONSTER" && (e.pos.x > 400.0) == far).count())
+    }
+    wait("monsters around the lonely player", |s| {
+        let [crowded, lonely] = monsters(s);
+        assert_eq!(crowded, 70, "monsters spawned where there were enough");
+        lonely >= 30
+    });
+    server.stop();
+}
