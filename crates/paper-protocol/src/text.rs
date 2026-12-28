@@ -272,8 +272,17 @@ impl Component {
     }
 }
 
+/// Mojang's English language file, once the server has read it.
+static LANGUAGE: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+
+/// Gives the console and plain-text consumers the texts of the language file, for messages
+/// the built-in table does not have (deaths, advancements, names). Only the first call counts.
+pub fn set_language(texts: std::collections::HashMap<String, String>) {
+    let _ = LANGUAGE.set(texts);
+}
+
 /// English text for the translatable messages the server emits, so console output and
-/// plain-text consumers are readable without Mojang's language file.
+/// plain-text consumers are readable without Mojang's language file; for other keys, that file (see [`set_language`]).
 fn builtin_translation(key: &str) -> Option<&'static str> {
     Some(match key {
         "multiplayer.player.joined" => "%s joined the game",
@@ -361,7 +370,7 @@ fn builtin_translation(key: &str) -> Option<&'static str> {
         "commands.worldborder.warning.time.failed" => "Nothing changed. The world border warning is already that amount of time",
         "commands.worldborder.warning.time.success" => "Set the world border warning time to %s second(s)",
         "permissions.requires.player" => "A player is required to run this command here",
-        _ => return None,
+        _ => return LANGUAGE.get()?.get(key).map(String::as_str),
     })
 }
 
@@ -692,6 +701,14 @@ mod tests {
         let c = Component::text("warn").color("red").append(Component::text(" ok").color("green"));
         assert_eq!(c.to_ansi(), "\x1b[0;91mwarn\x1b[0;92m ok\x1b[0m");
         assert_eq!(Component::text("plain").to_ansi(), "plain");
+    }
+
+    #[test]
+    fn the_language_file_fills_in_for_the_built_in_table() {
+        set_language([("test.drowned".to_owned(), "%1$s drowned fleeing %2$s".to_owned())].into());
+        let c = Component::translatable("test.drowned", vec![Component::text("Alex"), Component::text("a cod")]);
+        assert_eq!(c.to_plain(), "Alex drowned fleeing a cod");
+        assert_eq!(Component::translatable("test.unknown", vec![]).to_plain(), "test.unknown");
     }
 
     #[test]

@@ -482,6 +482,10 @@ impl Server {
         let vanilla = match crate::vanilla::VanillaData::locate(&config.paper.world.vanilla_jar, &config.root, config.paper.world.download_vanilla_jar) {
             Ok(data) => {
                 log::info!("Using game data from {}", data.path().display());
+                // The console shows what players read, deaths for one.
+                if let Some(texts) = data.read_json("assets/minecraft/lang/en_us.json").and_then(|v| serde_json::from_value(v).ok()) {
+                    paper_protocol::text::set_language(texts);
+                }
                 Some(data)
             }
             Err(e) => {

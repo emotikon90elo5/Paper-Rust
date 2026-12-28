@@ -633,3 +633,15 @@ fn ores_give_experience_unless_mined_with_silk_touch() {
     assert_eq!(mine("minecraft:iron_ore", tool("minecraft:iron_pickaxe", false)), 0, "iron ore gives none");
     server.stop();
 }
+
+/// The console reads like the game does (the language file comes with the game data).
+#[test]
+fn deaths_are_logged_in_words() {
+    let server = start_server(|_| {});
+    if server.handle.run(|s| s.vanilla.is_none()).unwrap() {
+        eprintln!("skipping: no game data");
+        return;
+    }
+    let message = paper_protocol::text::Component::translatable("death.attack.drown", vec![paper_protocol::text::Component::text("Alex")]);
+    assert_eq!(message.to_plain(), "Alex drowned");
+}

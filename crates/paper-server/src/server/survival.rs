@@ -1179,7 +1179,6 @@ impl Server {
         let combat_message = if show { message.clone() } else { Component::text("") };
         p.conn.send(&play::PlayerCombatKill { player_id: VarInt(id), message: combat_message });
         if show {
-            log::info!("{}", message.to_plain());
             self.broadcast_message(&message);
         }
         self.play_sound(world, pos, "minecraft:entity.player.death", category::PLAYERS, 1.0, Self::random_pitch(), None);
