@@ -708,6 +708,7 @@ pub fn reload(server: &mut Server) -> Result<()> {
     server.plugin_state_cache.clear();
     server.plugin_state_marks.clear();
     server.plugin_list.clear();
+    server.mob_goals.clear();
     server.plugin_data.inventories.clear();
     server.reset_plugin_scoreboards();
     bossbar::clear(server);
@@ -755,6 +756,7 @@ pub fn shutdown(server: &mut Server) {
 /// Reacts to the host process going away unexpectedly.
 pub fn host_died(server: &mut Server, reason: &str) {
     server.plugins = None;
+    server.mob_goals.clear();
     *server.shared.running_host.lock() = None;
     *server.shared.plugin_host.write() = None;
     server.plugin_commands.clear();

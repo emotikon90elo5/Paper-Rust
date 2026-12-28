@@ -44,6 +44,8 @@ pub struct LootTables {
     cache: RwLock<HashMap<String, Option<Arc<Value>>>>,
     predicates: RwLock<HashMap<String, Option<Arc<Value>>>>,
     enchantments: std::sync::OnceLock<Option<Arc<super::enchanting::Enchantments>>>,
+    /// Plugins' enchantments, in the data's form.
+    custom_enchantments: Vec<(String, Value)>,
 }
 
 /// Conditions and modifiers can be one value or a list (26.x), or a legacy list.
@@ -65,7 +67,7 @@ fn kind(v: &Value) -> &str {
 
 impl LootTables {
     pub fn new(data: Option<Arc<VanillaData>>) -> Self {
-        Self { data, cache: RwLock::new(HashMap::new()), predicates: RwLock::new(HashMap::new()), enchantments: std::sync::OnceLock::new() }
+        Self { data, cache: RwLock::new(HashMap::new()), predicates: RwLock::new(HashMap::new()), enchantments: std::sync::OnceLock::new(), custom_enchantments: Vec::new() }
     }
 
     /// A condition, resolving references to predicate files (`minecraft:tool/can_silk_touch`).
@@ -98,7 +100,13 @@ impl LootTables {
 
     /// The enchantment definitions of the vanilla data (read on first use).
     pub fn enchantments(&self) -> Option<Arc<super::enchanting::Enchantments>> {
-        self.enchantments.get_or_init(|| self.data.as_ref().map(|d| Arc::new(super::enchanting::Enchantments::load(d)))).clone()
+        self.enchantments.get_or_init(|| self.data.as_ref().map(|d| Arc::new(super::enchanting::Enchantments::load(d, &self.custom_enchantments)))).clone()
+    }
+
+    /// Adds plugins' enchantments to those of the vanilla data.
+    pub fn set_custom_enchantments(&mut self, custom: Vec<(String, Value)>) {
+        self.custom_enchantments = custom;
+        self.enchantments = Default::default();
     }
 
     fn modify(&self, owner: &Value, ctx: &LootContext, rng: &mut impl Rng, stacks: &mut [Slot]) {

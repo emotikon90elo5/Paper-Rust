@@ -75,6 +75,12 @@ pub const BRAND: &str = "Paper-RS";
 
 impl ConfigPackets {
     pub fn build() -> Self {
+        Self::build_with(&Default::default(), &[])
+    }
+
+    /// With what plugins added: entries with their data after the registry's own, and tags
+    /// that replace those of their name.
+    pub fn build_with(added: &std::collections::BTreeMap<&str, Vec<(String, paper_nbt::Tag)>>, changed: &[(String, String, Vec<i32>)]) -> Self {
         use paper_protocol::codec::{RemainingBytes, WriteExt};
         let mut brand = Vec::new();
         brand.put_string(BRAND);
@@ -83,19 +89,31 @@ impl ConfigPackets {
             .map(|(registry, entries)| {
                 // Entries carry no data: the client takes it from its own copy of the
                 // `minecraft:core` pack, which the known-packs exchange confirmed it has.
-                let packet = configuration::RegistryData { registry: (*registry).to_owned(), entries: entries.iter().map(|e| ((*e).to_owned(), None)).collect() };
+                let mut entries: Vec<_> = entries.iter().map(|e| ((*e).to_owned(), None)).collect();
+                entries.extend(added.get(registry).into_iter().flatten().map(|(key, data)| (key.clone(), Some(data.clone()))));
+                let packet = configuration::RegistryData { registry: (*registry).to_owned(), entries };
                 Bytes::from(encode_packet(&packet))
             })
             .collect();
-        let tags = configuration::UpdateTags {
-            registries: paper_data::synced::TAGS
-                .iter()
-                .map(|(registry, tags)| paper_protocol::packets::common::RegistryTags {
-                    registry: (*registry).to_owned(),
-                    tags: tags.iter().map(|(tag, ids)| ((*tag).to_owned(), ids.to_vec())).collect(),
-                })
-                .collect(),
-        };
+        let mut registry_tags: Vec<paper_protocol::packets::common::RegistryTags> = paper_data::synced::TAGS
+            .iter()
+            .map(|(registry, tags)| paper_protocol::packets::common::RegistryTags {
+                registry: (*registry).to_owned(),
+                tags: tags.iter().map(|(tag, ids)| ((*tag).to_owned(), ids.to_vec())).collect(),
+            })
+            .collect();
+        for (registry, tag, ids) in changed {
+            let at = registry_tags.iter().position(|r| r.registry == *registry).unwrap_or_else(|| {
+                registry_tags.push(paper_protocol::packets::common::RegistryTags { registry: registry.clone(), tags: Vec::new() });
+                registry_tags.len() - 1
+            });
+            let of = &mut registry_tags[at].tags;
+            match of.iter_mut().find(|(name, _)| name == tag) {
+                Some((_, old)) => old.clone_from(ids),
+                None => of.push((tag.clone(), ids.clone())),
+            }
+        }
+        let tags = configuration::UpdateTags { registries: registry_tags };
         Self {
             brand: encode_packet(&configuration::CustomPayload { channel: "minecraft:brand".into(), data: RemainingBytes(brand) }).into(),
             features: encode_packet(&configuration::UpdateEnabledFeatures { features: paper_data::synced::FEATURE_FLAGS.iter().map(|f| (*f).to_owned()).collect() }).into(),
@@ -124,6 +142,8 @@ pub struct Shared {
     /// time one comes.
     pub legacy_keys: std::sync::OnceLock<auth::ServerKeys>,
     pub config_packets: ConfigPackets,
+    /// Replaces `config_packets` when plugins added registry entries or tags.
+    pub plugin_config_packets: std::sync::OnceLock<ConfigPackets>,
     pub access: RwLock<AccessLists>,
     pub player_count: AtomicUsize,
     /// Set while the server shuts down; new logins are refused.

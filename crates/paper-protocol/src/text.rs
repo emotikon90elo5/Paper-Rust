@@ -559,9 +559,15 @@ pub fn json_to_nbt(value: &Value) -> Tag {
         Value::Object(obj) => {
             let mut c = Compound::new();
             for (key, v) in obj {
-                if !v.is_null() {
-                    c.insert(key.clone(), json_to_nbt(v));
+                if v.is_null() {
+                    continue;
                 }
+                // A `custom` click event's payload is written as SNBT by Adventure.
+                let payload = match v {
+                    Value::String(s) if key == "payload" && obj.get("action").is_some_and(|a| a == "custom") => paper_nbt::parse_snbt(s),
+                    _ => None,
+                };
+                c.insert(key.clone(), payload.unwrap_or_else(|| json_to_nbt(v)));
             }
             Tag::Compound(c)
         }

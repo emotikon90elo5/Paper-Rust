@@ -55,6 +55,7 @@ public final class HostEvents {
     private static final Map<String, Class<? extends Event>> GATED = new LinkedHashMap<>();
 
     static {
+        GATED.put("PlayerCustomClickEvent", io.papermc.paper.event.player.PlayerCustomClickEvent.class);
         GATED.put("PlayerCommandPreprocessEvent", PlayerCommandPreprocessEvent.class);
         GATED.put("ServerCommandEvent", ServerCommandEvent.class);
         GATED.put("BlockBreakEvent", BlockBreakEvent.class);
@@ -764,6 +765,19 @@ public final class HostEvents {
         return world.getBlockAt(Values.i32(args, "x", 0), Values.i32(args, "y", 0), Values.i32(args, "z", 0));
     }
 
+    private Object customClick(final Map<String, Object> args) {
+        final net.kyori.adventure.key.Key key = net.kyori.adventure.key.Key.key(Values.str(args, "key"));
+        final var player = this.player(args);
+        final net.kyori.adventure.nbt.api.BinaryTagHolder tag = args.get("payload") instanceof String snbt
+            ? net.kyori.adventure.nbt.api.BinaryTagHolder.binaryTagHolder(snbt) : null;
+        // Only a compound holds the values of inputs.
+        final var response = tag != null && tag.string().startsWith("{")
+            ? new io.papermc.paperrs.host.dialog.HostResponseView(tag, Values.map(args.get("fields"))) : null;
+        io.papermc.paperrs.host.dialog.DialogCallbacks.run(key, response, player);
+        new io.papermc.paperrs.host.dialog.HostCustomClickEvent(key, new io.papermc.paperrs.host.dialog.HostGameConnection(player), tag, response).callEvent();
+        return Values.of();
+    }
+
     public Object handle(final String method, final Map<String, Object> args) {
         return switch (method) {
             case "event.join" -> this.join(args);
@@ -778,6 +792,7 @@ public final class HostEvents {
                 event.callEvent();
                 yield Values.of("cancelled", event.isCancelled(), "command", event.getCommand());
             }
+            case "event.custom_click" -> this.customClick(args);
             case "event.resource_pack_status" -> {
                 final org.bukkit.event.player.PlayerResourcePackStatusEvent.Status[] all = org.bukkit.event.player.PlayerResourcePackStatusEvent.Status.values();
                 final int status = Values.i32(args, "status", 0);

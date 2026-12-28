@@ -507,6 +507,39 @@ packet! {
     }
 }
 
+/// A dialog button or a text's `custom` click event, with the data that came with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomClickAction {
+    pub id: String,
+    pub payload: Option<paper_nbt::Tag>,
+}
+
+packet_id!(CustomClickAction = play::serverbound::CUSTOM_CLICK_ACTION);
+
+impl Encode for CustomClickAction {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.put_string(&self.id);
+        let mut tag = Vec::new();
+        match &self.payload {
+            Some(payload) => tag.put_nbt(payload),
+            None => tag.push(0),
+        }
+        w.put_varint(tag.len() as i32);
+        w.extend_from_slice(&tag);
+    }
+}
+
+impl Decode for CustomClickAction {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.identifier()?;
+        // Vanilla takes at most 65536 bytes of payload; a lone END tag means none.
+        let mut inner = Reader::new(r.byte_array(65536)?);
+        let payload = inner.nbt()?;
+        inner.finish()?;
+        Ok(Self { id, payload })
+    }
+}
+
 /// Every serverbound play packet the server acts on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Serverbound {
@@ -547,6 +580,7 @@ pub enum Serverbound {
     PlayerCommand(PlayerCommand),
     PlayerInput(PlayerInput),
     PlayerLoaded,
+    CustomClickAction(CustomClickAction),
     Pong(Pong),
     Punch,
     SignUpdate(SignUpdate),
@@ -609,6 +643,7 @@ impl Serverbound {
             id::PLAYER_INPUT => d!(PlayerInput),
             id::PLAYER_LOADED => Serverbound::PlayerLoaded,
             id::PONG => d!(Pong),
+            id::CUSTOM_CLICK_ACTION => d!(CustomClickAction),
             id::PUNCH => Serverbound::Punch,
             id::SIGN_UPDATE => d!(SignUpdate),
             id::RESOURCE_PACK => d!(ResourcePack),

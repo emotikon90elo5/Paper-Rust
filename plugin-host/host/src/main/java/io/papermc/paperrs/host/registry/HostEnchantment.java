@@ -21,6 +21,23 @@ import org.jetbrains.annotations.Nullable;
 public final class HostEnchantment extends AbstractEnchantment {
     private static volatile Map<String, Object> info = Map.of();
 
+    /** Plugins' enchantments' names. */
+    private static final Map<String, Component> DESCRIPTIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Adds what is known of a plugin's enchantment to the table. */
+    static void addInfo(final String key, final Map<String, Object> data, final Component description) {
+        final Map<String, Object> table = new java.util.HashMap<>(info);
+        table.put(key, data);
+        info = table;
+        DESCRIPTIONS.put(key, description);
+    }
+
+    @Override
+    public Component description() {
+        final Component own = DESCRIPTIONS.get(this.key.toString());
+        return own != null ? own : Component.translatable(this.translationKey);
+    }
+
     public HostEnchantment(final NamespacedKey key, final int ordinal, final String translationKey) {
         super(key, ordinal, translationKey);
     }
@@ -63,8 +80,9 @@ public final class HostEnchantment extends AbstractEnchantment {
         if (other.equals(this)) {
             return false;
         }
-        final List<Object> exclusive = Values.list(this.data().get("exclusive_set"));
-        return exclusive.contains(other.getKey().toString());
+        // As vanilla's areCompatible: either may name the other.
+        return Values.list(this.data().get("exclusive_set")).contains(other.getKey().toString())
+            || Values.list(((HostEnchantment) other).data().get("exclusive_set")).contains(this.key.toString());
     }
 
     @Override
@@ -80,7 +98,7 @@ public final class HostEnchantment extends AbstractEnchantment {
 
     @Override
     public Component displayName(final int level) {
-        final Component name = Component.translatable(this.translationKey, this.isCursed() ? NamedTextColor.RED : NamedTextColor.GRAY);
+        final Component name = this.description().colorIfAbsent(this.isCursed() ? NamedTextColor.RED : NamedTextColor.GRAY);
         if (level == 1 && this.getMaxLevel() == 1) {
             return name.decoration(TextDecoration.ITALIC, false);
         }

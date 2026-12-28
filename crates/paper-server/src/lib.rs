@@ -103,6 +103,7 @@ pub fn start_with_native_plugins(config: Config, launcher: plugins::Launcher, li
             }
         }
     }
+    server::custom_registries::ensure(&mut server);
     // Rust plugins: those of the plugins folder and those linked in.
     plugins::native::load(&mut server, linked);
     plugins::native::enable_all(&mut server);

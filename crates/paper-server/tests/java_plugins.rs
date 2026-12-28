@@ -3296,3 +3296,189 @@ fn a_second_sigterm_stops_a_server_whose_plugin_hangs() {
     assert!(dir.join("world/level.dat").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The plugin host setup with the test plugins in a fresh server.
+fn plugin_server(name: &str) -> Option<paper_server::RunningServer> {
+    let setup = setup()?;
+    let dir = std::env::temp_dir().join(format!("paper-rs-java-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plugins_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    for jar in &setup.plugins {
+        std::fs::copy(jar, plugins_dir.join(jar.file_name().unwrap())).unwrap();
+    }
+    Some(start_server_with_host(
+        |c| {
+            c.root = dir.clone();
+            c.paper.plugins.java = setup.java.clone();
+            c.paper.plugins.host_dir = setup.host_dir.display().to_string();
+            c.paper.plugins.plugins_dir = plugins_dir.display().to_string();
+            c.paper.plugins.jvm_args = vec!["-Xmx512M".into()];
+            c.paper.plugins.startup_timeout_seconds = 120;
+        },
+        paper_server::plugins::java_launcher(),
+    ))
+}
+
+#[test]
+fn plugins_show_dialogs_and_hear_their_clicks() {
+    use paper_nbt::Tag;
+    let Some(server) = plugin_server("dialogs") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.drain(QUIET);
+    alice.clear_backlog();
+
+    alice.command("dialogtest show");
+    let play::ShowDialog::Inline(tag) = alice.expect::<play::ShowDialog>() else { panic!("an inline dialog") };
+    let form = tag.as_compound().unwrap();
+    assert_eq!(form.get("type").and_then(Tag::as_str), Some("minecraft:multi_action"));
+    assert_eq!(form.get("can_close_with_escape"), Some(&Tag::Byte(0)));
+    assert_eq!(form.get("after_action").and_then(Tag::as_str), Some("close"));
+    let Some(Tag::List(inputs)) = form.get("inputs") else { panic!("inputs: {tag}") };
+    assert_eq!(inputs.len(), 4);
+    let Some(Tag::List(body)) = form.get("body") else { panic!("body: {tag}") };
+    let item = body[1].as_compound().unwrap().get("item").and_then(Tag::as_compound).unwrap();
+    assert_eq!((item.get("id").and_then(Tag::as_str), item.get("count")), (Some("minecraft:diamond"), Some(&Tag::Int(2))));
+    let Some(Tag::List(actions)) = form.get("actions") else { panic!("actions: {tag}") };
+    let action = |i: usize| actions[i].as_compound().unwrap().get("action").and_then(Tag::as_compound).unwrap().clone();
+    // The additions arrive as a tag, not as the SNBT the plugin wrote.
+    assert_eq!(action(0).get("additions").and_then(Tag::as_compound).and_then(|c| c.get("source")).and_then(Tag::as_str), Some("form"));
+    let once = action(1).get("id").and_then(Tag::as_str).unwrap().to_owned();
+    assert!(once.starts_with("paper:click_callback/"), "{once}");
+    assert_eq!(action(2).get("type").and_then(Tag::as_str), Some("run_command"));
+    assert_eq!(action(2).get("command").and_then(Tag::as_str), Some("/dialogtest close"));
+    assert_eq!(action(3).get("type").and_then(Tag::as_str), Some("minecraft:dynamic/run_command"));
+
+    // A click with the inputs' values, as the client sends them.
+    let values = paper_nbt::parse_snbt(r#"{source:"form",name:"Bob",agree:1b,age:30.0f}"#).unwrap();
+    alice.send(&play::CustomClickAction { id: "test:form".into(), payload: Some(values.clone()) });
+    expect_line(&mut alice, "click test:form form Bob true 30.0");
+    alice.send(&play::CustomClickAction { id: "test:text".into(), payload: None });
+    expect_line(&mut alice, "click test:text without values");
+    // A callback with one use runs once.
+    alice.send(&play::CustomClickAction { id: once.clone(), payload: Some(values.clone()) });
+    expect_line(&mut alice, "callback Bob");
+    alice.send(&play::CustomClickAction { id: once, payload: Some(values) });
+    alice.command("dialogtest invalid");
+    assert_eq!(next_text(&mut alice), "refused");
+
+    alice.command("dialogtest registered");
+    let links = paper_data::synced::SYNCED_REGISTRIES.iter().find(|(r, _)| *r == "minecraft:dialog").unwrap().1.iter().position(|d| *d == "minecraft:server_links").unwrap();
+    assert_eq!(alice.expect::<play::ShowDialog>(), play::ShowDialog::Registered(links as i32));
+    alice.command("dialogtest list");
+    let play::ShowDialog::Inline(tag) = alice.expect::<play::ShowDialog>() else { panic!("an inline list") };
+    let Some(Tag::List(dialogs)) = tag.as_compound().unwrap().get("dialogs") else { panic!("dialogs: {tag}") };
+    assert_eq!(dialogs.len(), 2);
+    alice.command("dialogtest close");
+    alice.expect::<play::ClearDialog>();
+    server.stop();
+}
+
+#[test]
+fn plugins_add_enchantments_and_dialogs_to_the_registries() {
+    use paper_nbt::Tag;
+    let Some(server) = plugin_server("registries") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let entry = |registry: &str, name: &str| {
+        let (_, entries) = alice.registries.iter().find(|(r, _)| r == registry).unwrap();
+        entries.iter().position(|e| e == name).unwrap_or_else(|| panic!("{name} in {registry}")) as i32
+    };
+    // After the vanilla entries, with their data.
+    let lifesteal = entry("minecraft:enchantment", "papertest:lifesteal");
+    assert_eq!(lifesteal, paper_data::synced::SYNCED_REGISTRIES.iter().find(|(r, _)| *r == "minecraft:enchantment").unwrap().1.len() as i32);
+    let welcome = entry("minecraft:dialog", "papertest:welcome");
+    let data = |name: &str| alice.registry_data.iter().find(|(id, _)| id == name).unwrap().1.as_compound().unwrap().clone();
+    let definition = data("papertest:lifesteal");
+    assert_eq!(definition.get("max_level"), Some(&Tag::Int(3)), "the entry add handler's");
+    assert_eq!(definition.get("supported_items").and_then(Tag::as_str), Some("#minecraft:enchantable/sweeping"));
+    assert_eq!(data("papertest:welcome").get("type").and_then(Tag::as_str), Some("minecraft:notice"));
+    let tags = &alice.tags.iter().find(|r| r.registry == "minecraft:enchantment").unwrap().tags;
+    for tag in ["minecraft:exclusive_set/damage", "minecraft:in_enchanting_table"] {
+        assert!(tags.iter().find(|(name, _)| name == tag).unwrap().1.contains(&lifesteal), "{tag}");
+    }
+
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    alice.command("registrytest info");
+    assert_eq!(next_text(&mut alice), "max 3 name Lifesteal sharpness true sword true tagged true refused painting,item tags");
+    alice.command("registrytest give");
+    assert_eq!(next_text(&mut alice), "level 3");
+    let sword = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory[36].clone()).unwrap();
+    assert_eq!(paper_server::server::loot::enchantment_level(Some(&sword), "papertest:lifesteal"), 3);
+    alice.command("registrytest dialog");
+    assert_eq!(alice.expect::<play::ShowDialog>(), play::ShowDialog::Registered(welcome));
+    // The id is written down, so items keep the enchantment whatever plugins do later.
+    let file = server.handle.run(|s| std::fs::read_to_string(s.config.root.join("paper-rs-registries.json")).unwrap()).unwrap();
+    assert!(file.contains("papertest:lifesteal"), "{file}");
+    let root = server.handle.run(|s| s.config.root.clone()).unwrap();
+    server.stop();
+
+    // Without the plugin the enchantment stays, under its id, so the item is unharmed.
+    let server = start_server(|c| {
+        c.root = root;
+        c.paper.plugins.enabled = false;
+    });
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    let (_, entries) = alice.registries.iter().find(|(r, _)| r == "minecraft:enchantment").unwrap();
+    assert_eq!(entries[lifesteal as usize], "papertest:lifesteal");
+    let sword = server.handle.run(|s| s.player_by_name("Alice").unwrap().inventory[36].clone()).unwrap();
+    assert_eq!(paper_server::server::loot::enchantment_level(Some(&sword), "papertest:lifesteal"), 3);
+    server.stop();
+}
+
+#[test]
+fn plugins_goals_take_over_mobs() {
+    let Some(server) = plugin_server("goals") else { return };
+    let mut alice = Client::join(server.port(), "Alice");
+    alice.expect::<play::PlayerPosition>();
+    alice.find(TIMEOUT, |c: &play::LevelChunkWithLight| c.x == 0 && c.z == 0).expect("spawn chunk");
+    alice.drain(QUIET);
+    alice.clear_backlog();
+    // Creative, so nothing goes for her until the test says so.
+    let alice_id = alice.entity_id;
+    server.handle.run(move |s| s.set_game_mode(alice_id, paper_server::config::GameMode::Creative)).unwrap();
+    let pos = |id: i32| server.handle.run(move |s| s.worlds[0].entities.get(&id).map(|e| (e.pos.x, e.pos.z, e.mob().and_then(|m| m.brain.target)))).unwrap().expect("the mob");
+    let ids = |line: String| line.split(' ').skip(1).map(|n| n.parse().unwrap()).collect::<Vec<i32>>();
+
+    // A goal walks a pig eight blocks along z, where it stays.
+    alice.command("goaltest walk");
+    let pig = ids(line_starting(&mut alice, "pig "))[0];
+    let start = pos(pig);
+    pause(&mut alice, Duration::from_millis(600));
+    // One with a higher priority takes MOVE: the pig stops where it is.
+    alice.command("goaltest hold");
+    pause(&mut alice, Duration::from_millis(500));
+    let held = pos(pig);
+    pause(&mut alice, Duration::from_secs(2));
+    assert!((pos(pig).1 - held.1).abs() < 0.3, "held: {held:?} {:?}", pos(pig));
+    alice.command("goaltest state");
+    expect_line(&mut alice, "goals 2 running hold starts 1 stops 1 ticked true vanilla refused");
+    alice.command("goaltest release");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while pos(pig).1 < start.1 + 7.0 {
+        assert!(std::time::Instant::now() < deadline, "the pig walks: {start:?} {:?}", pos(pig));
+        pause(&mut alice, Duration::from_millis(200));
+    }
+    alice.command("goaltest state");
+    expect_line(&mut alice, "goals 1 running walk starts 2 stops 1 ticked true vanilla refused");
+
+    // A husk without any goals neither picks a target nor moves; one whose goal holds TARGET
+    // keeps the plugin's target though a player is nearer.
+    alice.command("goaltest still");
+    let still = ids(line_starting(&mut alice, "husk "))[0];
+    alice.command("goaltest hunt");
+    let hunt = ids(line_starting(&mut alice, "hunt "));
+    let (hunter, cow) = (hunt[0], hunt[1]);
+    pause(&mut alice, Duration::from_millis(500));
+    let before = pos(still);
+    server.handle.run(move |s| s.set_game_mode(alice_id, paper_server::config::GameMode::Survival)).unwrap();
+    pause(&mut alice, Duration::from_secs(3));
+    let after = pos(still);
+    assert_eq!(after.2, None, "no target");
+    assert!((after.0 - before.0).abs() < 0.3 && (after.1 - before.1).abs() < 0.3, "stands: {before:?} {after:?}");
+    assert_eq!(pos(hunter).2, Some(cow));
+    server.stop();
+}

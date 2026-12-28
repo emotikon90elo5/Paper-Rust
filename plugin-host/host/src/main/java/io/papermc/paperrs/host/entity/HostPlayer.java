@@ -696,12 +696,23 @@ public final class HostPlayer extends org.bukkit.craftbukkit.entity.CraftHumanEn
 
     @Override
     public void showDialog(final net.kyori.adventure.dialog.DialogLike dialog) {
-        throw io.papermc.paperrs.host.Unsupported.method("Player#showDialog");
+        if (dialog instanceof io.papermc.paperrs.host.dialog.HostDialogs.Inline inline && inline.registeredKey() == null) {
+            this.server.send("dialog.show", this.args("dialog", io.papermc.paperrs.host.dialog.DialogJson.of(inline).toString()));
+        } else if (dialog instanceof io.papermc.paper.dialog.Dialog registered) {
+            this.server.send("dialog.show", this.args("key", registered.getKey().asString()));
+        } else {
+            throw new IllegalArgumentException("not a dialog of this server: " + dialog);
+        }
+    }
+
+    @Override
+    public io.papermc.paper.connection.PlayerGameConnection getConnection() {
+        return new io.papermc.paperrs.host.dialog.HostGameConnection(this);
     }
 
     @Override
     public void closeDialog() {
-        throw io.papermc.paperrs.host.Unsupported.method("Player#closeDialog");
+        this.server.send("dialog.close", this.args());
     }
 
     // --- potion effects ----------------------------------------------------------------------

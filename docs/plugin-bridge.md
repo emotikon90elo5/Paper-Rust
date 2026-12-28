@@ -226,6 +226,7 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.block_break` | `uuid`, `world`, `x`, `y`, `z`, `state`, `drop_items` (true), `exp` (what the block gives with the tool in hand) | `cancelled`, `drop_items`, `exp` (`BlockBreakEvent`; without `drop_items` the block, its contents and what broke with it drop nothing, but `exp` still counts) |
 | `event.block_drop_items` | `uuid`, `world`, `x`, `y`, `z`, `state` (of the block, now gone), `tile` (its block entity, as `world.tile_data` gives it), `items` (every item that dropped: `{entity, value}`) | `cancelled`, `items` (`BlockDropItemEvent`: items not in the list are gone; `ItemSpawnEvent` follows for those left) |
 | `event.resource_pack_status` | `uuid`, `id` (the pack), `status` (0 loaded ... 7 discarded) | nothing |
+| `event.custom_click` | `uuid`, `key`, `payload` (SNBT, if any), `fields` (the values of a compound payload) | nothing (`PlayerCustomClickEvent` and `ClickCallback`s of dialog buttons) |
 | `event.block_place` | the same, `replaced`, `against` `[x, y, z]`, `offhand`, and for a block in two halves `second` `{x, y, z, state, replaced}` | `cancelled` (`BlockPlaceEvent`, or `BlockMultiPlaceEvent` for doors, beds and tall plants); the server places the block after the event, unless a listener has set that block itself |
 | `event.interact` | `uuid`, `world`, `action` (`LEFT_CLICK_BLOCK`, `RIGHT_CLICK_BLOCK`, `LEFT_CLICK_AIR`, `RIGHT_CLICK_AIR`, `PHYSICAL`), `hand` (0 main, 1 off), and for a block `x`, `y`, `z`, `face` (0 down to 5 east, -1 none) and `cursor` `[x, y, z]` on it | `use_block`, `use_item` (`DEFAULT`, `ALLOW`, `DENY`; `PlayerInteractEvent`): a denied block is not used (no door, chest, lever, plate or trampled farmland), a denied item not used on it or in the air; a cancelled left click breaks nothing |
 | `event.interact_entity` | `uuid`, `entity` (a mob, any entity or a player), `hand`, `at` `[x, y, z]` (where it was clicked, relative to its position) | `cancelled` (`PlayerInteractAtEntityEvent`, which `PlayerInteractEntityEvent` listeners hear too: no riding, trading, taming, ...) |
@@ -322,6 +323,7 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `command.execute` | `sender` (UUID or `console`), `command` | `handled` |
 | `command.suggest` | `sender`, `text` (with `/`) | `start`, `length`, `matches`: `[{text, tooltip}]` (a player's `AsyncTabCompleteEvent` first, on a host thread of its own; completions it handled are the answer; then the commands, with `TabCompleteEvent` for Bukkit commands) |
 | `command.visible` | `uuid` | `labels`: the plugin commands this player may see |
+| `mob.goals` | `run` (ids of the mobs with plugin goals whose turn it is), `gone` | the control types each mob of `run` now holds (1 `MOVE`, 2 `LOOK`, 4 `JUMP`, 8 `TARGET`), every other tick and only while there are such mobs |
 
 Some events are only fired when a plugin listens to them (the host reports which in
 `events`): command preprocess, server command, block break and place, interactions and
@@ -426,6 +428,11 @@ same name, which stay reachable as `minecraft:<name>`.
 | `entity.teleport` / `entity.remove` | `id`, `world`, `x`, `y`, `z`, `yaw`, `pitch` / `id` |
 | `entity.damage` | `id` (also of a player), `amount`, `source` (`{player}`/`{entity}`) |
 | `entity.add_effect` | `id` (also of a player), `effect`, `duration` (-1 infinite), `amplifier`, `ambient`, `particles`, `icon` (answers whether it took) |
+| `dialog.show` / `dialog.close` | `uuid`, and `key` (a dialog of the registry) or `dialog` (a dialog data file as JSON, its free-form tags as SNBT strings) / `uuid` |
+| `registry.apply` | `enchantment`, `dialog` (`[[key, JSON]]` that plugins add), `tags` (`{registry: {tag: [keys]}}` they changed): once, during `host.load` (answers the added keys in id order, `retired` ones, and the `enchantments` table again) |
+| `mob.control` | `id`, `goals` (whether the host has goals for it), `removed` (control types `removeAllGoals` takes away) |
+| `mob.find_path` / `mob.move_to` | `id`, `x`, `y`, `z`, `speed` (answers `points` and `reaches` / whether there is a way) |
+| `mob.path` / `mob.stop` | `id` (answers the points still ahead) / `id` |
 | `entity.remove_effect` / `entity.clear_effects` / `entity.effects` | `id`, `effect` / `id` (answers how many) / `id` (answers `[{effect, duration, amplifier, ambient, particles, icon}]`) |
 | `bossbar.update` | `id` (a UUID the host picks), and any of `title`, `progress`, `color` (`pink`...`white`), `overlay` (`progress`, `notched_6`...), `flags` (1 darken, 2 music, 4 fog); creates the bar |
 | `bossbar.show` / `bossbar.hide` / `bossbar.remove` | `id`, `player` / `id`, `player` / `id` |

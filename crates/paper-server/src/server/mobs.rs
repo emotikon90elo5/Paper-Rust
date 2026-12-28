@@ -611,6 +611,9 @@ impl Server {
             self.tick_dragon(world, id);
             return;
         }
+        if !self.mob_goals.is_empty() {
+            self.run_mob_goals(id);
+        }
         if self.tick_dying(world, id) {
             return;
         }
@@ -827,6 +830,12 @@ impl Server {
         let height = (info.height.ceil() as i32).max(1);
         let mut brain = mob.brain.clone();
         brain.path_request = None;
+        // What plugins' goals took over of its behaviour.
+        let restraint = self.mob_restraint(id, &brain);
+        let taken = restraint.as_ref().map_or(0, |r| r.taken);
+        let w = &self.worlds[world];
+        let Some(e) = w.entities.get(&id) else { return };
+        let Some(mob) = e.mob() else { return };
         let mut rng = rand::thread_rng();
 
         // A target found this tick that plugins are still to be asked about, and why.
@@ -1206,6 +1215,15 @@ impl Server {
             }
         }
         let _ = tick;
+        if let Some(restraint) = restraint {
+            restraint.apply(&mut brain);
+        }
+        if taken & super::mob_goals::TARGET != 0 {
+            found_target = None;
+        }
+        if taken & super::mob_goals::MOVE != 0 {
+            (swing, attack, shoot, snowball, fireball, cry, explode, breed_with) = (false, None, None, None, None, None, false, None);
+        }
 
         let e = self.worlds[world].entities.get_mut(&id).unwrap();
         let swelling_changed = e.mob().is_some_and(|m| {
