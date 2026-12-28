@@ -179,6 +179,12 @@ component's bytes hold the same items. The host decodes the other components it 
 persistent data container in it, profiles, potion contents, fireworks, banner patterns, block
 states, writable book pages, ...; see `MetaCodecs`) and passes unknown ones through untouched.
 
+Vanilla's saved form of items is made by the server, which has both forms of every component
+(`src/plugins/item_format`): `item.to_bytes` / `item.from_bytes` (gzipped NBT with a
+`DataVersion`, as `serializeAsBytes`), `item.to_map` / `item.from_map` (the map of
+`ItemStack.serialize`, components as SNBT) and `item.component_to_nbt` /
+`item.component_from_nbt` (one component: `type`, its network bytes or NBT tag).
+
 ### Inventories
 
 An inventory is named by a descriptor map with a `kind`: `player` (`uuid`; Bukkit's slot
@@ -207,6 +213,9 @@ descriptor of its top inventory), `window_id`, and for blocks also `world`, `x`,
 | `event.inventory_close` | `uuid`, `inventory` (window), `reason` (`PLAYER`, `OPEN_NEW`, `PLUGIN`, `DISCONNECT`, ...) | (`InventoryCloseEvent`; a window a listener opens from it stays open, and the event does not fire again for that) |
 | `event.pickup_item` | `uuid`, `item_entity`, `item`, `remaining` | `cancelled` (`PlayerAttemptPickupItemEvent`, `PlayerPickupItemEvent`, `EntityPickupItemEvent`) |
 | `event.drop_item` | `uuid`, `item_entity` (already spawned), `item` | `cancelled` (`PlayerDropItemEvent`; the item goes back to the player) |
+| `event.prepare_anvil` | `uuid`, `result` | `result` (`PrepareAnvilEvent`; costs are changed with `anvil.set`) |
+| `event.prepare_enchant` | `uuid`, `block`, `item`, `offers`, `bonus`, `cancelled` | `cancelled`, `offers` (`PrepareItemEnchantEvent`) |
+| `event.enchant` | `uuid`, `block`, `item`, `cost`, `button`, `enchantments` (`[[id, level], ...]`), `hint`, `hint_level` | `cancelled`, `cost`, `enchantments`, `item` (`EnchantItemEvent`) |
 | `event.entity_damage` | `target`, `cause` (damage type), `amount`, `attacker`, `direct` (the projectile), `source_position`; also `attacker_player` / `attacker_entity` | `cancelled`, `amount` (`EntityDamageEvent`, `EntityDamageByEntityEvent`, `EntityDamageByBlockEvent`) |
 | `event.entity_death` | `entity`, `type`, `value` (state), `cause`, `killer`, `drops`, `xp` | `cancelled`, `drops`, `xp` (`EntityDeathEvent`) |
 | `event.player_death` | `uuid`, `message`, `cause`, `killer`, `drops`, `xp`, `keep_inventory`, `keep_level` | `cancelled`, `message` (null: none), `drops`, `xp`, `keep_inventory`, `keep_level`, `kept` (items that stay with the player otherwise), and `new_level`, `new_total_exp`, `new_exp` (what the player has afterwards unless the level is kept) (`PlayerDeathEvent`) |
@@ -409,6 +418,8 @@ same name, which stay reachable as `minecraft:<name>`.
 | `inventory.release` | `id` (the host dropped its object; the server forgets it once nobody views it) |
 | `inventory.viewers` | `inventory` (answers player UUIDs) |
 | `inventory.of_block` | `world`, `x`, `y`, `z` (answers `type`, `size`, `inventory`, or null) |
+| `anvil.get` / `anvil.set` | `uuid` (`name`, `cost`, `repair_count`, `max_cost`, `bypass_level` of the player's open anvil) |
+| `enchanting.get` / `enchanting.set` | `uuid` (`seed`, `offers` of `{cost, enchantment, level}`) |
 | `world.entities` | `world`, `types`, `min`/`max` (`{x, y, z}`) (answers entity states) |
 | `world.spawn_entity` | `world`, `type`, `x`, `y`, `z`, `yaw`, `pitch`, `reason` (answers the state; an item frame or painting hangs on the first side of the block at the position with a solid block behind and room, as `CraftRegionAccessor` places it, else faces south in mid-air) |
 | `world.drop_item` | `world`, `x`, `y`, `z`, `item`, `natural` (answers the state) |
