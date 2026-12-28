@@ -107,6 +107,25 @@ public final class HostItemMeta implements HostProxies.Backed {
         return create(material, this.toComponents());
     }
 
+    // --- block entities (BlockStateMeta) ---------------------------------------------------------
+
+    public boolean hasBlockState() {
+        return BlockStateItems.has(this.components);
+    }
+
+    public org.bukkit.block.BlockState getBlockState() {
+        return BlockStateItems.get(this.type, this.components);
+    }
+
+    public void clearBlockState() {
+        BlockStateItems.clear(this.components);
+    }
+
+    public void setBlockState(final org.bukkit.block.BlockState state) {
+        java.util.Objects.requireNonNull(state, "BlockState cannot be null");
+        BlockStateItems.set(this.type, this.components, state);
+    }
+
     // --- attribute modifiers (the minecraft:attribute_modifiers component) ------------------------
 
     /** Slot group names by network id (`EquipmentSlotGroup`). */

@@ -156,6 +156,7 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "metas" -> this.metas((Player) sender);
                 case "specialmetas" -> this.specialMetas((Player) sender);
                 case "itemformat" -> this.itemFormat((Player) sender);
+                case "blockstates" -> this.blockStates((Player) sender);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1390,6 +1391,61 @@ final class ApiTests implements Listener, CommandExecutor {
             // refused
         }
         report(player, "itemformat", failures);
+    }
+
+    /** The block entities items hold ({@code BlockStateMeta}). */
+    private void blockStates(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        final ItemStack shulker = ItemStack.of(Material.RED_SHULKER_BOX);
+        shulker.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            check(failures, !meta.hasBlockState(), "new item has a state");
+            final org.bukkit.block.ShulkerBox box = (org.bukkit.block.ShulkerBox) meta.getBlockState();
+            check(failures, !box.isPlaced(), "placed");
+            box.getInventory().setItem(3, ItemStack.of(Material.DIAMOND, 4));
+            box.customName(Component.text("Loot"));
+            box.getPersistentDataContainer().set(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER, 2);
+            meta.setBlockState(box);
+        });
+        final ItemStack read = ItemStack.deserializeBytes(shulker.serializeAsBytes());
+        check(failures, read.equals(shulker), "bytes " + read);
+        if (read.getItemMeta() instanceof org.bukkit.inventory.meta.BlockStateMeta meta && meta.getBlockState() instanceof org.bukkit.block.ShulkerBox box) {
+            check(failures, meta.hasBlockState(), "has state");
+            check(failures, ItemStack.of(Material.DIAMOND, 4).equals(box.getInventory().getItem(3)) && box.getInventory().getItem(0) == null,
+                "contents " + java.util.Arrays.toString(box.getInventory().getContents()));
+            check(failures, Component.text("Loot").equals(box.customName()) && Component.text("Loot").equals(meta.displayName()), "name " + box.customName());
+            check(failures, Integer.valueOf(2).equals(box.getPersistentDataContainer().get(new NamespacedKey(this.plugin, "tier"), org.bukkit.persistence.PersistentDataType.INTEGER)), "pdc");
+            box.getInventory().clear();
+            meta.setBlockState(box);
+            check(failures, ((org.bukkit.block.ShulkerBox) meta.getBlockState()).getInventory().isEmpty(), "cleared contents");
+            meta.clearBlockState();
+            check(failures, !meta.hasBlockState(), "cleared");
+        } else {
+            failures.add("meta " + read.getItemMeta());
+        }
+
+        final ItemStack spawner = ItemStack.of(Material.SPAWNER);
+        spawner.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> {
+            final org.bukkit.block.CreatureSpawner state = (org.bukkit.block.CreatureSpawner) meta.getBlockState();
+            state.setSpawnedType(org.bukkit.entity.EntityType.BLAZE);
+            meta.setBlockState(state);
+        });
+        check(failures, ((org.bukkit.block.CreatureSpawner) ((org.bukkit.inventory.meta.BlockStateMeta) spawner.getItemMeta()).getBlockState()).getSpawnedType()
+            == org.bukkit.entity.EntityType.BLAZE, "spawner");
+        check(failures, ItemStack.deserialize(spawner.serialize()).equals(spawner), "spawner map " + spawner.serialize());
+
+        // A placed block's state goes into an item with what the block holds.
+        final org.bukkit.block.Block block = player.getWorld().getBlockAt(12, -60, 12);
+        final Material before = block.getType();
+        block.setType(Material.BARREL);
+        final org.bukkit.block.Barrel barrel = (org.bukkit.block.Barrel) block.getState();
+        barrel.getInventory().setItem(1, ItemStack.of(Material.APPLE, 2));
+        final ItemStack packed = ItemStack.of(Material.BARREL);
+        packed.editMeta(org.bukkit.inventory.meta.BlockStateMeta.class, meta -> meta.setBlockState(block.getState()));
+        barrel.getInventory().clear();
+        block.setType(before);
+        check(failures, ItemStack.of(Material.APPLE, 2).equals(((org.bukkit.block.Barrel) ((org.bukkit.inventory.meta.BlockStateMeta) packed.getItemMeta())
+            .getBlockState()).getInventory().getItem(1)), "packed barrel");
+        report(player, "blockstates", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

@@ -398,6 +398,8 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
     special_item_metas(&server, &mut alice);
     alice.command("apitest itemformat");
     expect_line(&mut alice, "itemformat: ok");
+    alice.command("apitest blockstates");
+    expect_line(&mut alice, "blockstates: ok");
 
     // Attributes of players and mobs.
     alice.command("apitest attributes");
