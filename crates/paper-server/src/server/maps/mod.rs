@@ -16,6 +16,7 @@ use self::data::{Banner, Frame, MapData};
 use super::player::{Player, HOTBAR_START, OFFHAND_SLOT};
 use super::survival::category;
 use super::Server;
+use crate::plugins::maps::PluginMap;
 use crate::config::GameMode;
 use crate::world::entity::{EntityKind, Vec3};
 use crate::world::storage::{self, WorldStorage};
@@ -55,6 +56,10 @@ pub struct MapStore {
     last_id: Option<i32>,
     last_id_dirty: bool,
     pub widest: WidestMaps,
+    /// The maps plugins added renderers to (or took the vanilla one from).
+    pub plugin: std::collections::HashMap<i32, PluginMap>,
+    /// Maps made or read since plugins were last told (`MapInitializeEvent`).
+    fresh: Vec<i32>,
     /// Structures being looked for, for explorer maps.
     pub searches: explore::Searches,
 }
@@ -108,6 +113,9 @@ impl MapStore {
         if matches!(&entry, Entry::Loaded(m) if m.scale >= 4) {
             self.widest.write().insert(id);
         }
+        if matches!(entry, Entry::Loaded(_)) {
+            self.fresh.push(id);
+        }
         self.maps.insert(id, entry);
     }
 
@@ -153,6 +161,7 @@ impl MapStore {
             self.widest.write().insert(id);
         }
         self.maps.insert(id, Entry::Loaded(Box::new(map)));
+        self.fresh.push(id);
         id
     }
 
@@ -351,7 +360,15 @@ impl Server {
 
     /// Keeps a new map under a new id and tells plugins.
     pub fn add_map(&mut self, map: MapData) -> i32 {
-        self.maps.insert(map)
+        let id = self.maps.insert(map);
+        self.announce_maps();
+        id
+    }
+
+    fn announce_maps(&mut self) {
+        for id in std::mem::take(&mut self.maps.fresh) {
+            crate::plugins::maps::on_initialize(self, id);
+        }
     }
 
     /// An empty map used (`EmptyMapItem.use`): it becomes a map of where the player is.
@@ -465,18 +482,64 @@ impl Server {
                 map.remove_banner(&key);
             }
         }
-        for &(player, id, ..) in &held {
-            self.send_map_news(player, id);
+        // Plugins hear of the maps read just now before anyone is sent them.
+        self.announce_maps();
+        for &(player, id, in_hand, _) in &held {
+            self.send_map_news(player, id, in_hand);
         }
         if tick % 10 == 0 {
             self.tick_framed_maps();
         }
     }
 
-    /// Sends a player what of a map they have not been told yet.
-    fn send_map_news(&mut self, player: i32, id: i32) {
-        let Some(packet) = self.maps.get_mut(id).and_then(|m| m.next_update(player, id)) else { return };
-        self.send(player, &packet);
+    /// Sends a player what of a map they have not been told yet. A map with plugin
+    /// renderers is drawn and sent only while the player is `looking` at it.
+    fn send_map_news(&mut self, player: i32, id: i32, looking: bool) {
+        let Some(&how) = self.maps.plugin.get(&id) else {
+            if let Some(packet) = self.maps.get_mut(id).and_then(|m| m.next_update(player, id)) {
+                self.send(player, &packet);
+            }
+            return;
+        };
+        if !looking || !self.players.contains_key(&player) {
+            return;
+        }
+        let drawing = crate::plugins::maps::render(self, player, id, false);
+        let Some(map) = self.maps.get_mut(id) else { return };
+        if let Some(drawing) = drawing {
+            map.set_drawing(player, drawing);
+        }
+        if let Some(packet) = map.next_plugin_update(player, id, how.vanilla) {
+            self.send(player, &packet);
+        }
+    }
+
+    /// `Player#sendMap`: the whole map, now.
+    pub(crate) fn send_whole_map(&mut self, player: i32, id: i32) {
+        if !self.players.contains_key(&player) || self.maps.get_mut(id).is_none() {
+            return;
+        }
+        let plugin = self.maps.plugin.get(&id).copied();
+        let drawing = plugin.and_then(|_| crate::plugins::maps::render(self, player, id, true));
+        let Some(map) = self.maps.get_mut(id) else { return };
+        let was_viewing = map.holders.iter().any(|h| h.player == player);
+        map.holder(player);
+        // Not only what changed: all of it, markers included.
+        map.send_all_to(player);
+        if let Some(drawing) = drawing {
+            map.set_drawing(player, drawing);
+        }
+        let packet = match plugin {
+            Some(how) => map.next_plugin_update(player, id, how.vanilla),
+            None => map.next_update(player, id),
+        };
+        // Kept a while if they do not hold it, so that nothing is sent twice.
+        if !was_viewing {
+            map.holder(player).framed_until = self.tick + 20;
+        }
+        if let Some(packet) = packet {
+            self.send(player, &packet);
+        }
     }
 
     /// The maps in item frames, for the players who see the frames.
@@ -508,7 +571,7 @@ impl Server {
                 }
                 let Some(map) = self.maps.get_mut(id) else { break };
                 carried(map, id, &self.players, &self.worlds, self.tick, player, &stack, Some(frame));
-                self.send_map_news(player, id);
+                self.send_map_news(player, id, true);
             }
         }
     }

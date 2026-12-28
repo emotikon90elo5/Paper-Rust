@@ -57,6 +57,7 @@ public final class HostEvents {
     static {
         GATED.put("PlayerCommandPreprocessEvent", PlayerCommandPreprocessEvent.class);
         GATED.put("ServerCommandEvent", ServerCommandEvent.class);
+        GATED.put("MapInitializeEvent", org.bukkit.event.server.MapInitializeEvent.class);
         GATED.put("BlockBreakEvent", BlockBreakEvent.class);
         GATED.put("BlockDropItemEvent", org.bukkit.event.block.BlockDropItemEvent.class);
         GATED.put("PlayerResourcePackStatusEvent", org.bukkit.event.player.PlayerResourcePackStatusEvent.class);
@@ -768,6 +769,8 @@ public final class HostEvents {
         return switch (method) {
             case "event.join" -> this.join(args);
             case "event.quit" -> this.quit(args);
+            case "event.map_init" -> this.server.maps().initialize(args);
+            case "event.map_render" -> this.server.maps().render(this.player(args), args);
             case "event.command_preprocess" -> {
                 final PlayerCommandPreprocessEvent event = new PlayerCommandPreprocessEvent(this.player(args), Values.str(args, "message"));
                 event.callEvent();
@@ -1858,6 +1861,7 @@ public final class HostEvents {
         if (player == null) {
             return Values.of("message", args.get("message"));
         }
+        this.server.maps().forget(player);
         final String reason = Values.str(args, "reason", "").toLowerCase(Locale.ROOT);
         final PlayerQuitEvent.QuitReason quitReason = reason.contains("timed out") || reason.contains("timeout")
             ? PlayerQuitEvent.QuitReason.TIMED_OUT

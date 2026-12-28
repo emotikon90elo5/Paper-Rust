@@ -97,13 +97,29 @@ pub struct Holder {
     tick: u32,
     /// Until when the player is kept for seeing the map in an item frame.
     pub framed_until: u64,
+    /// What plugins' renderers drew for the player, and what was sent of it all.
+    plugin: Option<Box<PluginSent>>,
+}
+
+/// What plugin renderers show one player: pixels over the map's (255: none) and markers.
+#[derive(Clone, Debug)]
+pub struct PluginDrawing {
+    pub pixels: Vec<u8>,
+    pub cursors: Vec<MapDecoration>,
+}
+
+#[derive(Clone, Debug)]
+struct PluginSent {
+    drawing: PluginDrawing,
+    colors: Vec<u8>,
+    markers: Option<Vec<MapDecoration>>,
 }
 
 impl Holder {
     fn new(player: i32) -> Holder {
         // Everything is new to a new viewer.
         let all = Dirty { min_x: 0, min_y: 0, max_x: (SIDE - 1) as u8, max_y: (SIDE - 1) as u8 };
-        Holder { player, step: 0, dirty: Some(all), dirty_decorations: true, tick: 0, framed_until: 0 }
+        Holder { player, step: 0, dirty: Some(all), dirty_decorations: true, tick: 0, framed_until: 0, plugin: None }
     }
 }
 
@@ -248,6 +264,70 @@ impl MapData {
                 decorations = Some(self.decorations.iter().map(|(_, d)| d.clone()).collect());
             }
         }
+        if patch.is_none() && decorations.is_none() {
+            return None;
+        }
+        Some(MapItemData { map_id: id, scale: self.scale as i8, locked: self.locked, decorations, patch })
+    }
+
+    /// Everyone looking is owed the whole map again.
+    pub fn send_all_again(&mut self) {
+        for h in &mut self.holders {
+            let new = Holder::new(h.player);
+            (h.dirty, h.dirty_decorations, h.tick, h.plugin) = (new.dirty, true, 0, None);
+        }
+    }
+
+    /// One viewer is owed the whole map again.
+    pub fn send_all_to(&mut self, player: i32) {
+        if let Some(h) = self.holders.iter_mut().find(|h| h.player == player) {
+            let new = Holder::new(player);
+            (h.dirty, h.dirty_decorations, h.tick, h.plugin) = (new.dirty, true, 0, None);
+        }
+    }
+
+    /// Keeps what plugins' renderers drew for a viewer.
+    pub fn set_drawing(&mut self, player: i32, drawing: PluginDrawing) {
+        let holder = self.holder(player);
+        match &mut holder.plugin {
+            Some(sent) => sent.drawing = drawing,
+            None => holder.plugin = Some(Box::new(PluginSent { drawing, colors: Vec::new(), markers: None })),
+        }
+    }
+
+    /// [`MapData::next_update`] for a map with plugin renderers: their pixels over the
+    /// map's (or over nothing, without the vanilla renderer), and both kinds of markers.
+    pub fn next_plugin_update(&mut self, player: i32, id: i32, vanilla: bool) -> Option<MapItemData> {
+        let at = self.holders.iter().position(|h| h.player == player)?;
+        let holder = &mut self.holders[at];
+        let sent = holder.plugin.as_mut()?;
+        (holder.dirty, holder.dirty_decorations) = (None, false);
+        let now: Vec<u8> = (0..PIXELS)
+            .map(|i| match sent.drawing.pixels[i] {
+                u8::MAX if vanilla => self.colors[i],
+                u8::MAX => 0,
+                drawn => drawn,
+            })
+            .collect();
+        let patch = if sent.colors.len() != PIXELS {
+            Some(MapPatch { x: 0, y: 0, width: SIDE as u8, height: SIDE as u8, colors: now.clone() })
+        } else {
+            let mut area: Option<(usize, usize, usize, usize)> = None;
+            for i in (0..PIXELS).filter(|&i| now[i] != sent.colors[i]) {
+                let (x, y) = (i % SIDE, i / SIDE);
+                let (a, b, c, d) = area.unwrap_or((x, y, x, y));
+                area = Some((a.min(x), b.min(y), c.max(x), d.max(y)));
+            }
+            area.map(|(min_x, min_y, max_x, max_y)| {
+                let colors = (min_y..=max_y).flat_map(|y| now[y * SIDE + min_x..=y * SIDE + max_x].iter().copied()).collect();
+                MapPatch { x: min_x as u8, y: min_y as u8, width: (max_x - min_x + 1) as u8, height: (max_y - min_y + 1) as u8, colors }
+            })
+        };
+        let own = if vanilla { self.decorations.as_slice() } else { &[] };
+        let markers: Vec<MapDecoration> = own.iter().map(|(_, d)| d.clone()).chain(sent.drawing.cursors.iter().cloned()).collect();
+        let decorations = (sent.markers.as_ref() != Some(&markers)).then(|| markers.clone());
+        sent.colors = now;
+        sent.markers = Some(markers);
         if patch.is_none() && decorations.is_none() {
             return None;
         }

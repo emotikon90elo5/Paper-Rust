@@ -65,7 +65,7 @@ fn state_mark(p: &crate::server::player::Player) -> u64 {
 /// Fires an event at plugins: the Java plugins' host first (synchronously, if it is connected
 /// and the event has listeners there), then the Rust plugins that listen to it, which have
 /// the last word (`plugins::native::fire`). `None` if no plugin heard of it.
-fn fire(server: &mut Server, event: &str, method: &str, args: Value) -> Option<Value> {
+pub(super) fn fire(server: &mut Server, event: &str, method: &str, args: Value) -> Option<Value> {
     if server.events_suppressed > 0 {
         return None;
     }

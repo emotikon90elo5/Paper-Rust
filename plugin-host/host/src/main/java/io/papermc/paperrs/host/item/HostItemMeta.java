@@ -1779,6 +1779,19 @@ public final class HostItemMeta implements HostProxies.Backed {
 
     // --- maps and ominous bottles ---------------------------------------------------------------
 
+    public boolean hasMapView() {
+        return this.components.has(MetaCodecs.MAP_ID);
+    }
+
+    public org.bukkit.map.@Nullable MapView getMapView() {
+        final Integer id = this.components.varInt(MetaCodecs.MAP_ID);
+        return id == null ? null : org.bukkit.Bukkit.getMap(id);
+    }
+
+    public void setMapView(final org.bukkit.map.@Nullable MapView map) {
+        this.components.setVarInt(MetaCodecs.MAP_ID, map == null ? null : map.getId());
+    }
+
     public boolean hasMapId() {
         return this.components.has(MetaCodecs.MAP_ID);
     }

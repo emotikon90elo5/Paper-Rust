@@ -387,13 +387,14 @@ fn maps_are_kept_in_vanillas_files() {
 }
 
 /// A vanilla world, for explorer maps: structures are found through its generator.
-fn vanilla_world() -> Option<RunningServer> {
+fn vanilla_world(view_distance: i32) -> Option<RunningServer> {
     std::env::var_os("PAPER_RS_VANILLA_JAR")?;
     let server = start_server(|c| {
         c.properties.gamemode = GameMode::Survival;
         c.properties.level_seed = "7".into();
-        c.properties.view_distance = 3;
+        c.properties.view_distance = view_distance;
         c.paper.world.generator = "vanilla".into();
+        c.properties.max_players = 40;
     });
     server
         .handle
@@ -404,7 +405,7 @@ fn vanilla_world() -> Option<RunningServer> {
 
 #[test]
 fn treasure_maps_and_cartographers_point_at_structures() {
-    let Some(server) = vanilla_world() else { return };
+    let Some(server) = vanilla_world(3) else { return };
     let mut alice = Client::join(server.port(), "Alice");
     alice.expect::<play::PlayerPosition>();
     let id = alice.entity_id;
@@ -480,4 +481,74 @@ fn treasure_maps_and_cartographers_point_at_structures() {
     let number = map_id(&offer.result).unwrap();
     assert!(number > map, "a map of its own");
     server.handle.run(move |s| assert!(s.maps.peek(number).is_some())).unwrap();
+}
+
+/// What maps cost a tick with thirty players holding one each, and all holding the same.
+/// `cargo test --release -p paper-server --test maps -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn thirty_players_with_maps() {
+    let Some(server) = vanilla_world(10) else { return };
+    let mut clients: Vec<Client> = (0..30).map(|i| {
+        let mut c = Client::join(server.port(), &format!("p{i}"));
+        c.expect::<play::PlayerPosition>();
+        c
+    }).collect();
+    let ids: Vec<i32> = clients.iter().map(|c| c.entity_id).collect();
+    let mut pump = |clients: &mut Vec<Client>, time: Duration| {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            for c in clients.iter_mut() {
+                c.drain(Duration::from_millis(1));
+                c.clear_backlog();
+            }
+        }
+    };
+    // Spread over a square, all inside the loaded spawn area and a little beyond.
+    let spread = ids.clone();
+    server.handle.run(move |s| {
+        for id in &spread {
+            let p = s.players.get_mut(id).unwrap();
+            p.game_mode = GameMode::Creative;
+            p.allow_flight = true;
+            p.flying = true;
+        }
+    }).unwrap();
+    pump(&mut clients, Duration::from_secs(20));
+    let measure = |server: &RunningServer, clients: &mut Vec<Client>, pump: &mut dyn FnMut(&mut Vec<Client>, Duration), what: &str| {
+        pump(clients, Duration::from_secs(3));
+        server.handle.run(|s| { s.take_profile(); }).unwrap();
+        pump(clients, Duration::from_secs(20));
+        let (ticks, maps, total) = server.handle.run(|s| {
+            let p = s.take_profile();
+            let per = p.per_tick();
+            (p.ticks, per.iter().find(|(n, _)| *n == "maps").map_or(0.0, |x| x.1), per.iter().filter(|(n, _)| !n.contains('/')).map(|x| x.1).sum::<f64>())
+        }).unwrap();
+        eprintln!("{what}: maps {maps:.3} ms a tick over {ticks} ticks (whole tick {total:.3} ms)");
+    };
+    measure(&server, &mut clients, &mut pump, "no maps");
+    for scale in [0u8, 4] {
+        let holders = ids.clone();
+        server.handle.run(move |s| {
+            for id in holders {
+                let p = &s.players[&id];
+                let (x, z) = (p.loc.x as i32, p.loc.z as i32);
+                let number = s.create_map(0, x, z, scale, true, false);
+                let mut stack = paper_protocol::types::ItemStack::new(item("minecraft:filled_map"), 1);
+                set_map_id(&mut stack, number);
+                s.set_inventory_slot(id, 36, Slot(Some(stack)));
+            }
+        }).unwrap();
+        measure(&server, &mut clients, &mut pump, &format!("30 maps of scale {scale}"));
+    }
+    let holders = ids.clone();
+    server.handle.run(move |s| {
+        let number = s.create_map(0, 0, 0, 0, true, false);
+        for id in holders {
+            let mut stack = paper_protocol::types::ItemStack::new(item("minecraft:filled_map"), 1);
+            set_map_id(&mut stack, number);
+            s.set_inventory_slot(id, 36, Slot(Some(stack)));
+        }
+    }).unwrap();
+    measure(&server, &mut clients, &mut pump, "one map held by all 30");
 }
