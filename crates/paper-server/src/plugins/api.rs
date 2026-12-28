@@ -1122,6 +1122,7 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
         m if super::player::handles(m) => super::player::handle(server, m, args),
         m if m.starts_with("inventory.") => super::inventory::handle(server, m, args),
         m if m.starts_with("item.") => super::item_format::handle(m, &args),
+        m if m.starts_with("anvil.") || m.starts_with("enchanting.") => super::workstation_views::handle(server, m, &args),
         m if m.starts_with("entity.") || m == "world.entities" || m == "world.spawn_entity" || m == "world.drop_item" => super::entity::handle(server, m, args),
         m if m.starts_with("scoreboard.") => super::scoreboard::handle(server, m, args),
         m if m.starts_with("bossbar.") => super::bossbar::handle(server, m, args),

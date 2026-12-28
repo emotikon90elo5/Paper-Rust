@@ -744,6 +744,62 @@ public final class HostInventory implements HostProxies.Backed {
         this.setItem(this.resultSlot(), item);
     }
 
+    // --- AnvilInventory and EnchantingInventory -------------------------------------------------
+
+    /** The player whose window this is (workstations have no contents of their own). */
+    private Object windowPlayer() {
+        return java.util.Objects.requireNonNull(this.ref.get("uuid"), "not a window's inventory");
+    }
+
+    private int anvil(final String key) {
+        return Values.i32(Workstations.anvil(this.server, this.windowPlayer()), key, 0);
+    }
+
+    public @Nullable String getRenameText() {
+        return (String) Workstations.anvil(this.server, this.windowPlayer()).get("name");
+    }
+
+    public int getRepairCost() {
+        return this.anvil("cost");
+    }
+
+    public void setRepairCost(final int cost) {
+        Workstations.setAnvil(this.server, this.windowPlayer(), "cost", cost);
+    }
+
+    public int getRepairCostAmount() {
+        return this.anvil("repair_count");
+    }
+
+    public void setRepairCostAmount(final int count) {
+        Workstations.setAnvil(this.server, this.windowPlayer(), "repair_count", count);
+    }
+
+    public int getMaximumRepairCost() {
+        return this.anvil("max_cost");
+    }
+
+    public void setMaximumRepairCost(final int levels) {
+        Preconditions.checkArgument(levels >= 0, "Maximum repair cost must be positive (or 0)");
+        Workstations.setAnvil(this.server, this.windowPlayer(), "max_cost", levels);
+    }
+
+    public @Nullable ItemStack getItem() {
+        return this.getItem(0);
+    }
+
+    public void setItem(final @Nullable ItemStack item) {
+        this.setItem(0, item);
+    }
+
+    public @Nullable ItemStack getSecondary() {
+        return this.getItem(1);
+    }
+
+    public void setSecondary(final @Nullable ItemStack item) {
+        this.setItem(1, item);
+    }
+
     // --- StonecutterInventory (0 input, 1 result) ------------------------------------------
 
     public @Nullable ItemStack getInputItem() {

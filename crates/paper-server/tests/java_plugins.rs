@@ -312,6 +312,71 @@ fn special_item_metas(server: &paper_server::RunningServer, alice: &mut Client) 
         .unwrap();
 }
 
+/// The anvil's and enchanting table's events and views, and a shulker box's inventory.
+fn workstations(server: &paper_server::RunningServer, alice: &mut Client) {
+    use paper_protocol::types::HashedSlot;
+    let item = |name: &str| paper_data::items::id(name).unwrap() as i32;
+    let spot = BlockPos::new(12, -60, 14);
+    // Puts a block next to Alice and opens its window for her.
+    let open = |block: &'static str| {
+        server
+            .handle
+            .run(move |s| {
+                let id = s.player_by_name("Alice").unwrap().entity_id;
+                let change = s.worlds[0].set_block(spot.x, spot.y, spot.z, paper_data::blocks::default_state(block).unwrap()).unwrap();
+                s.publish_block_change(0, &change);
+                assert!(s.try_open_container(id, 0, spot));
+                let p = s.players.get_mut(&id).unwrap();
+                p.xp_level = 30;
+                p.game_mode = paper_server::config::GameMode::Survival;
+                p.open_menu.as_ref().unwrap().window_id
+            })
+            .unwrap()
+    };
+    let click = |window_id: i32, slot: i16| play::ContainerClick { window_id, state_id: 0, slot, button: 0, mode: 0, changed_slots: Vec::new(), carried: HashedSlot(None) };
+    let carried = || server.handle.run(|s| s.player_by_name("Alice").unwrap().carried.clone()).unwrap();
+    let level = || server.handle.run(|s| s.player_by_name("Alice").unwrap().xp_level).unwrap();
+
+    let mode = server.handle.run(|s| s.player_by_name("Alice").unwrap().game_mode).unwrap();
+    let window = open("minecraft:anvil");
+    alice.command("apitest anvil");
+    expect_line(alice, "anvil: ok");
+    alice.send(&click(window, 2));
+    pause(alice, Duration::from_millis(300));
+    assert_eq!(carried(), paper_protocol::types::Slot::of(item("minecraft:emerald"), 3), "the plugin's result is taken");
+    assert_eq!(level(), 28, "for the plugin's cost");
+    server.handle.run(|s| {
+        let id = s.player_by_name("Alice").unwrap().entity_id;
+        s.players.get_mut(&id).unwrap().carried = paper_protocol::types::Slot::EMPTY;
+        s.close_menu(id, true);
+    }).unwrap();
+
+    let window = open("minecraft:enchanting_table");
+    alice.command("apitest enchanting");
+    expect_line(alice, "enchanting: ok");
+    alice.send(&play::ContainerButtonClick { window_id: paper_protocol::codec::VarInt(window), button_id: paper_protocol::codec::VarInt(0) });
+    pause(alice, Duration::from_millis(300));
+    alice.command("apitest enchanted");
+    expect_line(alice, "enchanted: ok");
+    assert_eq!(level(), 29, "one level for the first offer");
+    server.handle.run(move |s| {
+        let id = s.player_by_name("Alice").unwrap().entity_id;
+        // Only the items the test put there go back.
+        s.players.get_mut(&id).unwrap().open_menu.as_mut().unwrap().craft_grid = vec![paper_protocol::types::Slot::EMPTY; 2];
+        s.close_menu(id, true);
+        let change = s.worlds[0].set_block(spot.x, spot.y, spot.z, paper_data::blocks::default_state("minecraft:shulker_box").unwrap()).unwrap();
+        s.publish_block_change(0, &change);
+    }).unwrap();
+    alice.command(&format!("apitest shulker {} {} {}", spot.x, spot.y, spot.z));
+    expect_line(alice, "shulker: ok");
+    server.handle.run(move |s| {
+        s.players.values_mut().filter(|p| p.entity_id > 0).for_each(|p| p.game_mode = mode);
+        s.set_container_items(0, spot, &[]);
+        let change = s.worlds[0].set_block(spot.x, spot.y, spot.z, paper_data::blocks::AIR).unwrap();
+        s.publish_block_change(0, &change);
+    }).unwrap();
+}
+
 /// The plugin API areas end to end with the test plugin's `/apitest`: item stacks and metas,
 /// inventories and their events, entities and their events, offline players, scoreboards,
 /// and `/reload`.
@@ -402,6 +467,7 @@ fn plugin_api_items_inventories_entities_scoreboards_and_reload() {
     expect_line(&mut alice, "blockstates: ok");
     alice.command("apitest componentforms");
     expect_line(&mut alice, "componentforms: ok");
+    workstations(&server, &mut alice);
 
     // Attributes of players and mobs.
     alice.command("apitest attributes");

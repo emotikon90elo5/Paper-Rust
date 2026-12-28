@@ -87,6 +87,9 @@ public final class HostEvents {
         GATED.put("PrepareResultEvent", com.destroystokyo.paper.event.inventory.PrepareResultEvent.class);
         GATED.put("PrepareSmithingEvent", org.bukkit.event.inventory.PrepareSmithingEvent.class);
         GATED.put("PrepareGrindstoneEvent", org.bukkit.event.inventory.PrepareGrindstoneEvent.class);
+        GATED.put("PrepareAnvilEvent", org.bukkit.event.inventory.PrepareAnvilEvent.class);
+        GATED.put("PrepareItemEnchantEvent", org.bukkit.event.enchantment.PrepareItemEnchantEvent.class);
+        GATED.put("EnchantItemEvent", org.bukkit.event.enchantment.EnchantItemEvent.class);
         GATED.put("PlayerStonecutterRecipeSelectEvent", io.papermc.paper.event.player.PlayerStonecutterRecipeSelectEvent.class);
         GATED.put("PlayerLoomPatternSelectEvent", io.papermc.paper.event.player.PlayerLoomPatternSelectEvent.class);
         GATED.put("VillagerAcquireTradeEvent", org.bukkit.event.entity.VillagerAcquireTradeEvent.class);
@@ -1648,6 +1651,9 @@ public final class HostEvents {
             case "event.inventory_click" -> this.inventories.click(args);
             case "event.inventory_close" -> this.inventories.close(args);
             case "event.prepare_result" -> this.prepareResult(args);
+            case "event.prepare_anvil" -> new WorkstationEvents(this.server).prepareAnvil(this.player(args), args);
+            case "event.prepare_enchant" -> new WorkstationEvents(this.server).prepareEnchant(this.player(args), args);
+            case "event.enchant" -> new WorkstationEvents(this.server).enchant(this.player(args), args);
             case "event.station_select" -> this.stationSelect(args);
             case "event.pickup_item" -> this.inventories.pickup(args);
             case "event.drop_item" -> this.inventories.drop(args);

@@ -158,6 +158,10 @@ final class ApiTests implements Listener, CommandExecutor {
                 case "itemformat" -> this.itemFormat((Player) sender);
                 case "blockstates" -> this.blockStates((Player) sender);
                 case "componentforms" -> this.dataComponents((Player) sender);
+                case "anvil" -> this.anvil((Player) sender);
+                case "enchanting" -> this.enchanting((Player) sender);
+                case "enchanted" -> this.enchanted((Player) sender);
+                case "shulker" -> this.shulker((Player) sender, args);
                 case "gamemetas" -> this.gameMetas((Player) sender);
                 case "attributes" -> this.attributes((Player) sender);
                 case "packs" -> {
@@ -1525,6 +1529,101 @@ final class ApiTests implements Listener, CommandExecutor {
             io.papermc.paper.datacomponent.item.BundleContents.bundleContents(List.of(ItemStack.of(Material.STONE, 3))));
         this.component(failures, io.papermc.paper.datacomponent.DataComponentTypes.USE_REMAINDER, io.papermc.paper.datacomponent.item.UseRemainder.useRemainder(ItemStack.of(Material.BOWL)));
         report(player, "componentforms", failures);
+    }
+
+    /** What the workstation listeners saw, and whether they act. */
+    private final List<String> workstationEvents = new ArrayList<>();
+    private boolean workstations;
+
+    @EventHandler
+    public void onPrepareAnvil(final org.bukkit.event.inventory.PrepareAnvilEvent event) {
+        if (!this.workstations || event.getInventory().getItem(0) == null) {
+            return;
+        }
+        this.workstationEvents.add("anvil " + event.getView().getRepairCost());
+        event.setResult(ItemStack.of(Material.EMERALD, 3));
+        event.getView().setRepairCost(2);
+    }
+
+    @EventHandler
+    public void onPrepareEnchant(final org.bukkit.event.enchantment.PrepareItemEnchantEvent event) {
+        if (!this.workstations) {
+            return;
+        }
+        this.workstationEvents.add("offers " + event.getItem().getType() + " " + event.getEnchantBlock().getType());
+        event.getOffers()[0] = new org.bukkit.enchantments.EnchantmentOffer(org.bukkit.enchantments.Enchantment.UNBREAKING, 1, 1);
+        event.setCancelled(false);
+    }
+
+    @EventHandler
+    public void onEnchant(final org.bukkit.event.enchantment.EnchantItemEvent event) {
+        if (!this.workstations) {
+            return;
+        }
+        this.workstationEvents.add("enchant " + event.whichButton() + " " + event.getExpLevelCost() + " " + event.getEnchantmentHint().getKey().getKey());
+        event.getEnchantsToAdd().clear();
+        event.getEnchantsToAdd().put(org.bukkit.enchantments.Enchantment.MENDING, 1);
+    }
+
+    private void anvil(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.workstations = true;
+        this.workstationEvents.clear();
+        if (player.getOpenInventory() instanceof org.bukkit.inventory.view.AnvilView view) {
+            view.getTopInventory().setFirstItem(ItemStack.of(Material.IRON_SWORD));
+            check(failures, !this.workstationEvents.isEmpty(), "no PrepareAnvilEvent");
+            check(failures, ItemStack.of(Material.EMERALD, 3).equals(view.getTopInventory().getResult()), "result " + view.getTopInventory().getResult());
+            check(failures, view.getRepairCost() == 2 && view.getTopInventory().getRepairCost() == 2, "cost " + view.getRepairCost());
+            check(failures, view.getMaximumRepairCost() == 40, "maximum " + view.getMaximumRepairCost());
+            view.setMaximumRepairCost(50);
+            check(failures, view.getTopInventory().getMaximumRepairCost() == 50, "new maximum");
+        } else {
+            failures.add("view " + player.getOpenInventory());
+        }
+        report(player, "anvil", failures);
+    }
+
+    private void enchanting(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        this.workstations = true;
+        this.workstationEvents.clear();
+        if (player.getOpenInventory() instanceof org.bukkit.inventory.view.EnchantmentView view) {
+            view.getTopInventory().setSecondary(ItemStack.of(Material.LAPIS_LAZULI, 5));
+            view.getTopInventory().setItem(ItemStack.of(Material.IRON_PICKAXE));
+            check(failures, this.workstationEvents.contains("offers IRON_PICKAXE ENCHANTING_TABLE"), "events " + this.workstationEvents);
+            final org.bukkit.enchantments.EnchantmentOffer[] offers = view.getOffers();
+            check(failures, offers[0] != null && offers[0].getEnchantment().equals(org.bukkit.enchantments.Enchantment.UNBREAKING) && offers[0].getCost() == 1,
+                "offers " + java.util.Arrays.toString(offers));
+        } else {
+            failures.add("view " + player.getOpenInventory());
+        }
+        report(player, "enchanting", failures);
+    }
+
+    private void enchanted(final Player player) {
+        final List<String> failures = new ArrayList<>();
+        check(failures, this.workstationEvents.contains("enchant 0 1 unbreaking"), "events " + this.workstationEvents);
+        final ItemStack item = player.getOpenInventory().getTopInventory().getItem(0);
+        check(failures, item != null && item.getEnchantments().equals(Map.of(org.bukkit.enchantments.Enchantment.MENDING, 1)), "item " + item);
+        this.workstations = false;
+        report(player, "enchanted", failures);
+    }
+
+    private void shulker(final Player player, final String[] args) {
+        final List<String> failures = new ArrayList<>();
+        final org.bukkit.block.Block block = player.getWorld().getBlockAt(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]));
+        if (block.getState() instanceof org.bukkit.block.ShulkerBox box) {
+            final org.bukkit.inventory.Inventory inventory = box.getInventory();
+            inventory.setItem(2, ItemStack.of(Material.APPLE, 4));
+            check(failures, inventory.getType() == org.bukkit.event.inventory.InventoryType.SHULKER_BOX, "type " + inventory.getType());
+            player.openInventory(inventory);
+            check(failures, player.getOpenInventory().getTopInventory().getType() == org.bukkit.event.inventory.InventoryType.SHULKER_BOX
+                && ItemStack.of(Material.APPLE, 4).equals(player.getOpenInventory().getTopInventory().getItem(2)), "window");
+            player.closeInventory();
+        } else {
+            failures.add("state " + block.getState());
+        }
+        report(player, "shulker", failures);
     }
 
     /** The metas of items the server made, in hotbar slots 1 and 2. */

@@ -34,7 +34,7 @@ class ProxySignatureTest {
      * the type each interface wants ({@code getHolder} of a player inventory is the player),
      * or the method refuses the interfaces it cannot serve ({@code Item#getHealth}).
      */
-    private static final Set<String> COVARIANT = Set.of("getHolder", "getHealth", "getInventory", "getSnapshotInventory", "getBlockInventory");
+    private static final Set<String> COVARIANT = Set.of("getHolder", "getHealth", "getTopInventory", "getInventory", "getSnapshotInventory", "getBlockInventory");
 
     private static void check(final Class<?> impl, final Class<?>... interfaces) {
         final List<String> problems = new ArrayList<>();
@@ -74,8 +74,9 @@ class ProxySignatureTest {
     @Test
     void inventoriesMatchTheApi() {
         check(HostInventory.class, org.bukkit.inventory.PlayerInventory.class, org.bukkit.inventory.FurnaceInventory.class,
-            org.bukkit.inventory.CraftingInventory.class, org.bukkit.inventory.DoubleChestInventory.class);
-        check(HostInventoryView.class, org.bukkit.inventory.InventoryView.class);
+            org.bukkit.inventory.CraftingInventory.class, org.bukkit.inventory.DoubleChestInventory.class,
+            org.bukkit.inventory.AnvilInventory.class, org.bukkit.inventory.EnchantingInventory.class);
+        check(HostInventoryView.class, org.bukkit.inventory.view.AnvilView.class, org.bukkit.inventory.view.EnchantmentView.class);
         check(HostEquipment.class, org.bukkit.inventory.EntityEquipment.class);
     }
 

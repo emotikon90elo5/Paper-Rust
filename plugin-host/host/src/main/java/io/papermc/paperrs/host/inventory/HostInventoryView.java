@@ -58,6 +58,71 @@ public final class HostInventoryView {
         return this.top instanceof org.bukkit.inventory.MerchantInventory merchant ? merchant.getMerchant() : null;
     }
 
+    // --- AnvilView -----------------------------------------------------------------------------
+
+    private int anvil(final String key) {
+        return io.papermc.paperrs.host.bridge.Values.i32(Workstations.anvil(this.server, this.player.getUniqueId()), key, 0);
+    }
+
+    private void anvil(final String key, final Object value) {
+        Workstations.setAnvil(this.server, this.player.getUniqueId(), key, value);
+    }
+
+    public @Nullable String getRenameText() {
+        return (String) Workstations.anvil(this.server, this.player.getUniqueId()).get("name");
+    }
+
+    public int getRepairCost() {
+        return this.anvil("cost");
+    }
+
+    public void setRepairCost(final int cost) {
+        this.anvil("cost", cost);
+    }
+
+    public int getRepairItemCountCost() {
+        return this.anvil("repair_count");
+    }
+
+    public void setRepairItemCountCost(final int count) {
+        this.anvil("repair_count", count);
+    }
+
+    public int getMaximumRepairCost() {
+        return this.anvil("max_cost");
+    }
+
+    public void setMaximumRepairCost(final int levels) {
+        com.google.common.base.Preconditions.checkArgument(levels >= 0, "Maximum repair cost must be positive (or 0)");
+        this.anvil("max_cost", levels);
+    }
+
+    public boolean bypassesEnchantmentLevelRestriction() {
+        return io.papermc.paperrs.host.bridge.Values.bool(Workstations.anvil(this.server, this.player.getUniqueId()), "bypass_level", false);
+    }
+
+    public void bypassEnchantmentLevelRestriction(final boolean bypass) {
+        this.anvil("bypass_level", bypass);
+    }
+
+    // --- EnchantmentView -----------------------------------------------------------------------
+
+    public int getEnchantmentSeed() {
+        return io.papermc.paperrs.host.bridge.Values.i32(Workstations.enchanting(this.server, this.player.getUniqueId()), "seed", 0);
+    }
+
+    public void setEnchantmentSeed(final int seed) {
+        Workstations.setEnchanting(this.server, this.player.getUniqueId(), "seed", seed);
+    }
+
+    public org.bukkit.enchantments.EnchantmentOffer[] getOffers() {
+        return Workstations.offers(this.server, Workstations.enchanting(this.server, this.player.getUniqueId()).get("offers"));
+    }
+
+    public void setOffers(final org.bukkit.enchantments.EnchantmentOffer[] offers) {
+        Workstations.setEnchanting(this.server, this.player.getUniqueId(), "offers", Workstations.offersValue(offers));
+    }
+
     private int topSize() {
         return this.top == null ? 0 : this.top.getSize();
     }
