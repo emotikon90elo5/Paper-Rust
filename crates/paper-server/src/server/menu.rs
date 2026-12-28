@@ -38,6 +38,8 @@ pub enum SlotKind {
     Worn(&'static str, &'static str),
     /// A slot the window shows but nothing can go in (a donkey's armour slot).
     Locked,
+    /// A shulker box's slot: anything but a shulker box.
+    ShulkerBox,
     /// An input of a workstation (see `server::stations`), taking what it can use.
     Station(StationSlot),
 }
@@ -265,6 +267,8 @@ pub struct ClickResult {
     pub crafted: Vec<ItemStack>,
     /// Smelted items taken from a furnace output (for experience).
     pub smelted: i32,
+    /// The sound a bundle made.
+    pub bundle: Option<&'static str>,
 }
 
 /// Ongoing drag (quick craft) of one player.
@@ -283,6 +287,8 @@ pub struct Menu<'a> {
     pub recipes: Option<&'a Recipes>,
     pub creative: bool,
     pub drag: &'a mut Drag,
+    /// The item picked in the bundle in the clicked slot (see `server::bundles`).
+    pub picked: Option<usize>,
 }
 
 fn take(slot: &mut Slot, count: i32) -> Slot {
@@ -308,7 +314,7 @@ pub(super) fn place_result(layout: &Layout, slots: &mut Vec<Slot>, carried: &mut
         },
         1 => {
             let mut drag = Drag::default();
-            let mut menu = Menu { layout, slots, carried, recipes: None, creative: false, drag: &mut drag };
+            let mut menu = Menu { layout, slots, carried, recipes: None, creative: false, drag: &mut drag, picked: None };
             return menu.move_whole(&Slot(Some(out.clone())), layout.main.start..layout.hotbar.end, true);
         }
         2 => {
@@ -325,7 +331,7 @@ pub(super) fn place_result(layout: &Layout, slots: &mut Vec<Slot>, carried: &mut
 }
 
 impl Menu<'_> {
-    fn may_place(&self, index: usize, item: &Slot) -> bool {
+    pub(super) fn may_place(&self, index: usize, item: &Slot) -> bool {
         let Some(stack) = item.0.as_ref() else { return true };
         match self.layout.kinds[index] {
             SlotKind::CraftResult | SlotKind::Output => false,
@@ -338,6 +344,7 @@ impl Menu<'_> {
             SlotKind::BrewFuel => super::brewing::is_fuel(stack),
             SlotKind::Worn(slot, entity) => paper_data::item_data::by_id(stack.item as u32).equip_slot.as_deref() == Some(slot) && may_wear(stack.item as u32, entity),
             SlotKind::Locked => false,
+            SlotKind::ShulkerBox => !super::shulkers::is_shulker_item(stack),
             SlotKind::Station(StationSlot::Smithing(slot)) => self.recipes.is_none_or(|r| r.is_smithing_input(slot, stack.item)),
             SlotKind::Station(StationSlot::Grindstone) => super::stations::grindable(stack),
             SlotKind::Station(StationSlot::LoomBanner) => super::stations::is_banner(stack.item),
@@ -346,7 +353,7 @@ impl Menu<'_> {
         }
     }
 
-    fn slot_limit(&self, index: usize, stack: &ItemStack) -> i32 {
+    pub(super) fn slot_limit(&self, index: usize, stack: &ItemStack) -> i32 {
         match self.layout.kinds[index] {
             SlotKind::Armor(_) | SlotKind::Single | SlotKind::Bottle | SlotKind::Worn(..) => 1,
             _ => max_stack(stack),
@@ -715,6 +722,16 @@ impl Menu<'_> {
         }
     }
 
+    /// Lets a bundle take the click; false for an ordinary one.
+    fn bundle_override(&mut self, i: usize, right: bool, result: &mut ClickResult) -> bool {
+        let Some(sound) = self.bundle_click(i, right) else { return false };
+        result.bundle = sound;
+        if self.layout.crafting.as_ref().is_some_and(|(_, grid, _)| grid.contains(&i)) {
+            self.update_result();
+        }
+        true
+    }
+
     pub fn click(&mut self, click: Click) -> ClickResult {
         let mut result = ClickResult::default();
         let len = self.layout.len() as i16;
@@ -740,6 +757,7 @@ impl Menu<'_> {
                         result.smelted += before - self.slots[i].0.as_ref().map_or(0, |s| s.count);
                     }
                 }
+                Some(i) if matches!(click.button, 0 | 1) && self.bundle_override(i, click.button == 1, &mut result) => {}
                 Some(i) => {
                     let right = click.button == 1;
                     match (self.slots[i].0.clone(), self.carried.0.clone()) {
@@ -984,7 +1002,7 @@ mod tests {
         }
 
         fn click_with(&mut self, recipes: Option<&Recipes>, slot: i16, button: i8, mode: i32) -> ClickResult {
-            let mut menu = Menu { layout: &self.layout, slots: &mut self.slots, carried: &mut self.carried, recipes, creative: false, drag: &mut self.drag };
+            let mut menu = Menu { layout: &self.layout, slots: &mut self.slots, carried: &mut self.carried, recipes, creative: false, drag: &mut self.drag, picked: None };
             menu.click(Click { slot, button, mode })
         }
 

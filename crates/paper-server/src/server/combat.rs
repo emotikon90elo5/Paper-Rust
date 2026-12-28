@@ -53,9 +53,14 @@ impl Server {
     }
 
     /// Drops (if `drop_items`), tool wear and exhaustion after a player broke a block.
-    pub(super) fn after_player_broke_block(&mut self, id: i32, world: usize, pos: BlockPos, old: u32, drop_items: bool) {
-        let Some(player) = self.players.get(&id) else { return };
+    pub(super) fn after_player_broke_block(&mut self, id: i32, world: usize, pos: BlockPos, old: u32, drop_items: bool, block_entity: Option<paper_nbt::Compound>) {
+        let Some(player) = self.players.get(&id) else {
+            // Gone already: a shulker box still does not take its items with it.
+            self.creative_broke_shulker(world, pos, old, block_entity.as_ref());
+            return;
+        };
         if player.game_mode == GameMode::Creative {
+            self.creative_broke_shulker(world, pos, old, block_entity.as_ref());
             return;
         }
         let slot = HOTBAR_START + player.held_slot as usize;
@@ -70,7 +75,7 @@ impl Server {
             self.award_stat(id, "minecraft:mined", blocks::block_of_state(old).name, 1);
         }
         if drop_items && self.worlds[world].rules.bool("block_drops") {
-            self.drop_block_loot(world, pos, old, Some(&held), None);
+            self.drop_block_loot_of(world, pos, old, Some(&held), block_entity.as_ref());
         }
         self.add_exhaustion(id, 0.005);
         // Tools wear when they break something that takes time to break.
@@ -391,7 +396,15 @@ impl Server {
                     return false;
                 }
                 let e = self.worlds[world].entities.get_mut(&id).unwrap();
+                // (Destroyed once: what a box or bundle held comes out only once.)
+                if e.removed {
+                    return false;
+                }
                 e.removed = true;
+                if let EntityKind::Item { stack: Slot(Some(stack)), .. } = &e.kind {
+                    let (at, stack) = (e.pos, stack.clone());
+                    self.spill_item(world, at, &stack);
+                }
                 return true;
             }
             EntityKind::ExperienceOrb { .. } => {

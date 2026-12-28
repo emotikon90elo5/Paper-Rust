@@ -343,6 +343,8 @@ pub struct Player {
     pub dead: bool,
     /// Eating or drinking: (hand, ticks left).
     pub using_item: Option<(u8, i32)>,
+    /// The item picked in a bundle (see `server::bundles`).
+    pub bundle_selection: Option<super::bundles::Selection>,
     /// Tick of the last attack swing (for the attack cooldown).
     pub last_swing: u64,
     pub xp_level: i32,

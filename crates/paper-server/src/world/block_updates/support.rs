@@ -62,6 +62,9 @@ fn vegetation_on(state: u32) -> bool {
 /// `updateShape` of the blocks without a dedicated module.
 pub fn update_shape(level: &mut Level, state: u32, pos: BlockPos, dir: Dir, _neighbor_pos: BlockPos, neighbor_state: u32) -> u32 {
     let survive = |level: &Level| can_survive(level, state, pos);
+    if super::copper::is_copper_chest(state) {
+        return super::copper::update_shape(state, dir, neighbor_state);
+    }
     match super::kind(state) {
         Kind::Torch | Kind::RedstoneTorch | Kind::PressurePlate { .. } if dir == Dir::Down && !survive(level) => blocks::AIR,
         Kind::WallTorch | Kind::RedstoneWallTorch | Kind::Ladder | Kind::TripwireHook if dir.opposite() == facing(state) && !survive(level) => blocks::AIR,

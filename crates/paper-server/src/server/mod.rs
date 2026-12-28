@@ -56,7 +56,10 @@ pub mod throwing;
 pub mod crafter;
 pub mod crossbows;
 pub mod boats;
+pub mod bundles;
+pub mod copper;
 pub mod shields;
+pub mod shulkers;
 pub mod signs;
 
 /// Suspicious sand and gravel that cannot land break without dropping (`disableDrop`).

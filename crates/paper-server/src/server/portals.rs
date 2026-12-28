@@ -471,6 +471,12 @@ impl Server {
             return;
         }
         for (pos, state) in changes {
+            // What is in the way drops (`Level.destroyBlock`): a shulker box keeps its items.
+            if let Some(old) = self.worlds[world].block_at(pos.x, pos.y, pos.z).filter(|s| !blocks::is_air(*s)) {
+                if self.worlds[world].rules.bool("block_drops") && survival::fluid_of(old).is_none() {
+                    self.drop_block_loot(world, pos, old, None, None);
+                }
+            }
             self.set_block_and_update(world, pos, state);
         }
     }

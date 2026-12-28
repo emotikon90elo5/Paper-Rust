@@ -184,6 +184,8 @@ impl Server {
             block_updates::tick_blocks(&mut self.worlds[index], &ticking);
             self.answer_block_asks(index);
             block_updates::tick_block_entities(&mut self.worlds[index]);
+            let open = self.open_container_positions(index);
+            self.worlds[index].updates.open_containers = open;
             block_updates::random_ticks(&mut self.worlds[index], &ticking);
             self.answer_block_asks(index);
             self.publish_block_updates(index);
@@ -317,9 +319,8 @@ impl Server {
     pub fn drop_block_items(&mut self, world: usize, pos: BlockPos, state: u32, block_entity: Option<Compound>) {
         // Container contents are dropped separately when the block entity goes (see
         // `Server::process_removed_block_entities`).
-        let _ = block_entity;
         if self.worlds.get(world).is_some_and(|w| w.rules.bool("block_drops")) {
-            self.drop_block_loot(world, pos, state, None, None);
+            self.drop_block_loot_of(world, pos, state, None, block_entity.as_ref());
         }
     }
 

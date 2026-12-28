@@ -119,7 +119,7 @@ impl Server {
                 }
                 Some(Inventory { positions, furnace: false, brewing: false, crafter: false, entity: None })
             }
-            ContainerBlock::Barrel | ContainerBlock::Hopper | ContainerBlock::Dispenser => Some(Inventory { positions: vec![pos], furnace: false, brewing: false, crafter: false, entity: None }),
+            ContainerBlock::Barrel | ContainerBlock::Hopper | ContainerBlock::Dispenser | ContainerBlock::ShulkerBox => Some(Inventory { positions: vec![pos], furnace: false, brewing: false, crafter: false, entity: None }),
             ContainerBlock::Furnace(_) => Some(Inventory { positions: vec![pos], furnace: true, brewing: false, crafter: false, entity: None }),
             ContainerBlock::BrewingStand => Some(Inventory { positions: vec![pos], furnace: false, brewing: true, crafter: false, entity: None }),
             ContainerBlock::Crafter => Some(Inventory { positions: vec![pos], furnace: false, brewing: false, crafter: true, entity: None }),
@@ -239,7 +239,7 @@ impl Server {
     /// then ask the plugin host every tick.
     fn would_take(&self, world: usize, inv: &Inventory, items: &[Slot], stack: &ItemStack, face: Option<Face>) -> bool {
         let disabled = self.disabled_slots(world, inv);
-        Self::slots_for_face(inv, items.len(), face).into_iter().any(|slot| self.room_in(inv, items, disabled.as_ref(), slot, stack) > 0)
+        Self::slots_for_face(inv, items.len(), face).into_iter().any(|slot| self.room_in(world, inv, items, disabled.as_ref(), slot, stack) > 0)
     }
 
     /// Puts as much of `stack` as fits through `face` into `items`, the slots of `inv` (which
@@ -250,7 +250,7 @@ impl Server {
             if stack.count <= 0 {
                 break;
             }
-            let moved = self.room_in(inv, items, disabled.as_ref(), slot, &stack).min(stack.count);
+            let moved = self.room_in(world, inv, items, disabled.as_ref(), slot, &stack).min(stack.count);
             if moved > 0 {
                 let there = items[slot].0.as_ref().map_or(0, |s| s.count);
                 items[slot] = Slot(Some(stack.with_count(there + moved)));
@@ -262,12 +262,16 @@ impl Server {
 
     /// How many more of `stack` a slot of `inv` takes. (`items` may be shorter than the slots
     /// a face reaches: a plugin may have taken the block away.)
-    fn room_in(&self, inv: &Inventory, items: &[Slot], disabled: Option<&[bool; 9]>, slot: usize, stack: &ItemStack) -> i32 {
+    fn room_in(&self, world: usize, inv: &Inventory, items: &[Slot], disabled: Option<&[bool; 9]>, slot: usize, stack: &ItemStack) -> i32 {
         let room = match items.get(slot) {
             Some(Slot(None)) => max_stack(stack),
             Some(Slot(Some(existing))) if same_item(existing, stack) => max_stack(existing) - existing.count,
             _ => 0,
         };
+        // No shulker box goes into a shulker box (`canPlaceItemThroughFace`).
+        if super::shulkers::is_shulker_item(stack) && inv.positions.first().is_some_and(|p| self.worlds[world].block_at(p.x, p.y, p.z).is_some_and(super::shulkers::is_shulker_box)) {
+            return 0;
+        }
         if room <= 0 || !self.can_place(inv, slot, stack) || disabled.is_some_and(|d| !super::crafter::accepts(items, d, slot, stack)) {
             return 0;
         }

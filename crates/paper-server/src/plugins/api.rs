@@ -1390,7 +1390,11 @@ pub fn handle(server: &mut Server, method: &str, args: &Value) -> Result<Value> 
             if blocks::is_air(state) || tool.as_ref().is_some_and(|t| paper_data::physics::requires_correct_tool(state) && !server.tool_is_correct(t, state)) {
                 return Ok(Value::List(Vec::new()));
             }
-            Ok(Value::List(server.block_loot(state, tool.as_ref(), None).iter().map(item_value).collect()))
+            let mut drops = server.block_loot(state, tool.as_ref(), None);
+            // (A shulker box's drop holds its items.)
+            let pos = paper_protocol::codec::BlockPos::new(x, y, z);
+            server.copy_block_entity_to_drops(state, server.block_entity_data(world, pos), &mut drops);
+            Ok(Value::List(drops.iter().map(item_value).collect()))
         }
         // A block entity for a block state snapshot (`CraftBlockEntityState`): its saved NBT
         // (network form) and its custom name as JSON. Null where there is none.

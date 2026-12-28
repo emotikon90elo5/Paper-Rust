@@ -20,6 +20,7 @@
 //! [`redstone`], [`doors`] (doors, trapdoors, fence gates, beds), [`tripwire`] and [`support`]
 //! (blocks that need support or connect to their neighbours).
 
+pub mod copper;
 pub mod doors;
 pub mod falling;
 pub mod fire;
@@ -286,6 +287,9 @@ pub enum Then {
 
 /// The block update state a world keeps between ticks.
 pub struct BlockUpdateState {
+    /// The containers players have open, told before random ticks (an open copper chest
+    /// does not oxidize).
+    pub open_containers: std::collections::HashSet<BlockPos>,
     pub settings: UpdateSettings,
     /// Vanilla's sub-tick counter: the scheduling order of ticks.
     next_sub_order: i64,
@@ -320,6 +324,7 @@ pub struct BlockUpdateState {
 impl BlockUpdateState {
     pub fn new(dimension: &str, seed: i64) -> BlockUpdateState {
         BlockUpdateState {
+            open_containers: Default::default(),
             settings: UpdateSettings::for_dimension(dimension),
             next_sub_order: 0,
             running: [HashSet::new(), HashSet::new()],

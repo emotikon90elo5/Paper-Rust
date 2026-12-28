@@ -171,6 +171,14 @@ packet! {
     ConfigurationAcknowledged = play::serverbound::CONFIGURATION_ACKNOWLEDGED {}
 }
 
+packet! {
+    /// Scrolls to an item of the bundle in a window slot (-1: none).
+    SelectBundleItem = play::serverbound::BUNDLE_ITEM_SELECTED {
+        slot_id: VarInt,
+        selected_item_index: VarInt,
+    }
+}
+
 /// A click in a container window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerClick {
@@ -557,6 +565,7 @@ pub enum Serverbound {
     ClientInformation(ClientInformation),
     CommandSuggestion(CommandSuggestion),
     ConfigurationAcknowledged,
+    SelectBundleItem(SelectBundleItem),
     ContainerButtonClick(ContainerButtonClick),
     ContainerClick(ContainerClick),
     ContainerClose(ServerboundContainerClose),
@@ -619,6 +628,7 @@ impl Serverbound {
             id::CLIENT_INFORMATION => d!(ClientInformation),
             id::COMMAND_SUGGESTION => d!(CommandSuggestion),
             id::CONFIGURATION_ACKNOWLEDGED => Serverbound::ConfigurationAcknowledged,
+            id::BUNDLE_ITEM_SELECTED => d!(SelectBundleItem),
             id::CONTAINER_BUTTON_CLICK => d!(ContainerButtonClick),
             id::CONTAINER_CLICK => d!(ContainerClick),
             id::RENAME_ITEM => d!(RenameItem),

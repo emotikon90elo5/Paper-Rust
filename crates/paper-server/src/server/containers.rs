@@ -9,6 +9,7 @@
 use super::menu::{Click, Layout, Menu};
 use super::playerdata::{item_from_nbt, item_to_nbt};
 use super::Server;
+use crate::world::block_updates::copper;
 use crate::world::chunk::ChunkPos;
 use paper_data::blocks;
 use paper_nbt::{Compound, Tag};
@@ -136,6 +137,7 @@ pub enum ContainerBlock {
     SmithingTable,
     Grindstone,
     Loom,
+    ShulkerBox,
 }
 
 pub fn container_block(state: u32) -> Option<ContainerBlock> {
@@ -158,8 +160,15 @@ pub fn container_block(state: u32) -> Option<ContainerBlock> {
         "minecraft:smithing_table" => ContainerBlock::SmithingTable,
         "minecraft:grindstone" => ContainerBlock::Grindstone,
         "minecraft:loom" => ContainerBlock::Loom,
+        name if name.ends_with("shulker_box") => ContainerBlock::ShulkerBox,
         _ => return None,
     })
+}
+
+/// Whether two chests may be halves of one (`chestCanConnectTo`): the same block, or any two
+/// copper chests.
+fn same_chest(a: u32, b: u32) -> bool {
+    blocks::block_of_state(a).name == blocks::block_of_state(b).name || copper::is_copper_chest(a) && copper::is_copper_chest(b)
 }
 
 /// Number of item slots a block entity keeps.
@@ -170,8 +179,7 @@ pub fn storage_size(state: u32) -> usize {
         Some(ContainerBlock::Hopper) => 5,
         Some(ContainerBlock::Dispenser | ContainerBlock::Crafter) => 9,
         Some(ContainerBlock::BrewingStand) => 5,
-        // Shulker boxes keep what their item held (they have no window here yet).
-        _ if blocks::block_of_state(state).name.ends_with("shulker_box") => 27,
+        Some(ContainerBlock::ShulkerBox) => 27,
         _ => 0,
     }
 }
@@ -298,7 +306,9 @@ impl Server {
         for v in viewers {
             self.close_menu(v, true);
         }
-        for entry in nbt.list("Items").unwrap_or(&[]) {
+        // A shulker box's contents go with its item (see `server::shulkers`), not out here.
+        let spills = !super::shulkers::is_shulker_box(old);
+        for entry in nbt.list("Items").filter(|_| spills).unwrap_or(&[]) {
             if let Some(c) = entry.as_compound() {
                 let stack = item_from_nbt(c);
                 if !stack.is_empty() {
@@ -307,7 +317,7 @@ impl Server {
             }
         }
         // A loot chest broken before anyone opened it drops its loot.
-        if let Some(table) = nbt.string("LootTable") {
+        if let Some(table) = nbt.string("LootTable").filter(|_| spills) {
             let mut items = vec![Slot::EMPTY; storage_size(old).max(1)];
             fill_with_loot(&self.loot, table, nbt.i64("LootTableSeed").unwrap_or(0), &mut items);
             for stack in items.into_iter().filter(|s| !s.is_empty()) {
@@ -319,7 +329,7 @@ impl Server {
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let other = pos.offset(dx, 0, dz);
                 let Some(s) = self.worlds[world].block_at(other.x, other.y, other.z) else { continue };
-                if blocks::block_of_state(s).name != blocks::block_of_state(old).name || blocks::property(s, "type").is_none_or(|t| t == "single") {
+                if !same_chest(s, old) || blocks::property(s, "type").is_none_or(|t| t == "single") {
                     continue;
                 }
                 if self.double_chest_partner(world, other, s).is_none() {
@@ -331,6 +341,15 @@ impl Server {
         }
     }
 
+    /// Where the containers are that players have open in a world.
+    pub(super) fn open_container_positions(&self, world: usize) -> std::collections::HashSet<BlockPos> {
+        let positions = |p: &super::player::Player| match p.open_menu.as_ref().map(|m| &m.kind) {
+            Some(MenuKind::Container { world: w, positions }) if *w == world => positions.clone(),
+            _ => Vec::new(),
+        };
+        self.players.values().flat_map(positions).collect()
+    }
+
     /// The other half of a double chest, if it is still there.
     pub(super) fn double_chest_partner(&self, world: usize, pos: BlockPos, state: u32) -> Option<BlockPos> {
         let ty = blocks::property(state, "type")?;
@@ -340,7 +359,7 @@ impl Server {
         let other = pos.offset(dx, 0, dz);
         let s = self.worlds[world].block_at(other.x, other.y, other.z)?;
         let expected = if ty == "left" { "right" } else { "left" };
-        (blocks::block_of_state(s).name == blocks::block_of_state(state).name && blocks::property(s, "type") == Some(expected) && blocks::property(s, "facing") == Some(facing)).then_some(other)
+        (same_chest(s, state) && blocks::property(s, "type") == Some(expected) && blocks::property(s, "facing") == Some(facing)).then_some(other)
     }
 
     /// Chest placement joins a single chest beside it facing the same way into a double chest
@@ -351,14 +370,19 @@ impl Server {
             return None;
         }
         let facing = blocks::property(state, "facing")?;
-        let name = blocks::block_of_state(state).name;
         for (side, new_type, partner_type) in [(clockwise(facing), "left", "right"), (counter_clockwise(facing), "right", "left")] {
             let Some((_, dx, dz)) = side else { continue };
             let other = pos.offset(dx, 0, dz);
             let Some(s) = self.worlds[world].block_at(other.x, other.y, other.z) else { continue };
-            if blocks::block_of_state(s).name == name && blocks::property(s, "type") == Some("single") && blocks::property(s, "facing") == Some(facing) {
-                let partner = blocks::with_property(s, "type", partner_type)?;
-                return Some((blocks::with_property(state, "type", new_type)?, (other, partner)));
+            if same_chest(s, state) && blocks::property(s, "type") == Some("single") && blocks::property(s, "facing") == Some(facing) {
+                let mut partner = blocks::with_property(s, "type", partner_type)?;
+                let mut state = blocks::with_property(state, "type", new_type)?;
+                // Copper chests of different stages join as the less oxidized one.
+                if let Some((stage, waxed)) = copper::joined_stage(state, partner) {
+                    state = copper::chest_of(state, stage, waxed);
+                    partner = copper::chest_of(partner, stage, waxed);
+                }
+                return Some((state, (other, partner)));
             }
         }
         None
@@ -366,7 +390,7 @@ impl Server {
 
     // --- opening and closing -----------------------------------------------------------
 
-    fn menu_shows(&self, menu: Option<&OpenMenu>, world: usize, pos: BlockPos) -> bool {
+    pub(super) fn menu_shows(&self, menu: Option<&OpenMenu>, world: usize, pos: BlockPos) -> bool {
         match menu.map(|m| &m.kind) {
             Some(MenuKind::Container { world: w, positions }) => *w == world && positions.contains(&pos),
             Some(MenuKind::Furnace { world: w, pos: p, .. } | MenuKind::Brewing { world: w, pos: p } | MenuKind::Crafter { world: w, pos: p }) => *w == world && *p == pos,
@@ -400,6 +424,10 @@ impl Server {
                 }
             }
         }
+        // A shulker box's lid needs room to rise (`ShulkerBoxBlock.canOpen`).
+        if kind == ContainerBlock::ShulkerBox && !self.shulker_lid_free(world, pos, state) {
+            return true;
+        }
         let custom_name = self.block_entity_data(world, pos).and_then(|n| n.get("CustomName")).and_then(|t| match t {
             Tag::String(s) => Component::from_json_str(s).ok().or_else(|| Some(Component::text(s.clone()))),
             Tag::Compound(_) => Some(Component::from_nbt(t)),
@@ -419,6 +447,7 @@ impl Server {
                 }
             }
             ContainerBlock::Barrel => (MenuKind::Container { world, positions: vec![pos] }, "minecraft:generic_9x3", "container.barrel"),
+            ContainerBlock::ShulkerBox => (MenuKind::Container { world, positions: vec![pos] }, "minecraft:shulker_box", "container.shulkerBox"),
             ContainerBlock::Hopper => (MenuKind::Container { world, positions: vec![pos] }, "minecraft:hopper", "container.hopper"),
             ContainerBlock::Dispenser => {
                 let title = if blocks::block_of_state(state).name == "minecraft:dropper" { "container.dropper" } else { "container.dispenser" };
@@ -457,6 +486,7 @@ impl Server {
             ContainerBlock::Chest if block == "minecraft:trapped_chest" => "minecraft:trigger_trapped_chest",
             ContainerBlock::Chest => "minecraft:open_chest",
             ContainerBlock::Barrel => "minecraft:open_barrel",
+            ContainerBlock::ShulkerBox => "minecraft:open_shulker_box",
             ContainerBlock::EnderChest => "minecraft:open_enderchest",
             ContainerBlock::CraftingTable => "minecraft:interact_with_crafting_table",
             ContainerBlock::Furnace("minecraft:smoking") => "minecraft:interact_with_smoker",
@@ -619,7 +649,7 @@ impl Server {
         for pos in &positions {
             let Some(state) = self.worlds[world].block_at(pos.x, pos.y, pos.z) else { continue };
             match container_block(state) {
-                Some(ContainerBlock::Chest) => {
+                Some(ContainerBlock::Chest | ContainerBlock::ShulkerBox) => {
                     let block = blocks::block_id_of_state(state) as i32;
                     self.broadcast_to_chunk_viewers(world, ChunkPos::of_block(pos.x, pos.z), &play::BlockEvent { pos: *pos, action: 1, param: viewers.min(255) as u8, block: VarInt(block) });
                 }
@@ -639,8 +669,10 @@ impl Server {
         let sound = match (container_block(state), opened) {
             (Some(ContainerBlock::Barrel), true) => "minecraft:block.barrel.open",
             (Some(ContainerBlock::Barrel), false) => "minecraft:block.barrel.close",
-            (_, true) => "minecraft:block.chest.open",
-            (_, false) => "minecraft:block.chest.close",
+            (Some(ContainerBlock::ShulkerBox), true) => "minecraft:block.shulker_box.open",
+            (Some(ContainerBlock::ShulkerBox), false) => "minecraft:block.shulker_box.close",
+            (_, true) => super::copper::chest_sound(state, true),
+            (_, false) => super::copper::chest_sound(state, false),
         };
         let last_viewer_left = !opened && viewers == 0;
         if opened && viewers == 1 || last_viewer_left {
@@ -810,10 +842,24 @@ impl Server {
             return;
         }
         let creative = player.game_mode == crate::config::GameMode::Creative;
+        // A container that was just broken or replaced shows no window any more.
+        let world = player.world;
+        if !self.worlds[world].removed_block_entities.is_empty() {
+            self.process_removed_block_entities(world);
+            if self.players.get(&id).and_then(|p| p.open_menu.as_ref()).map_or(0, |m| m.window_id) != click.window_id {
+                return;
+            }
+        }
         let Some((kind, mut slots)) = self.menu_slots(id) else { return };
         let mut layout = Self::menu_layout(kind.as_ref(), slots.len() - 36);
         if click.slot >= 0 && click.slot as usize >= layout.len() {
             return;
+        }
+        // No shulker box goes into a shulker box (`ShulkerBoxSlot`).
+        if let Some(MenuKind::Container { world, positions }) = &kind {
+            if positions.first().is_some_and(|p| self.worlds[*world].block_at(p.x, p.y, p.z).is_some_and(super::shulkers::is_shulker_box)) {
+                layout.kinds[..layout.container.end].fill(super::menu::SlotKind::ShulkerBox);
+            }
         }
         // A crafter's result is only shown, and its switched-off slots take nothing.
         if let Some(MenuKind::Crafter { world, pos }) = &kind {
@@ -839,7 +885,7 @@ impl Server {
             let recipes = self.recipes.clone();
             let (mut carried, mut drag) = (Slot::EMPTY, super::menu::Drag::default());
             let before = slots[0].clone();
-            Menu { layout: &layout, slots: &mut slots, carried: &mut carried, recipes: recipes.as_deref(), creative, drag: &mut drag }.update_result();
+            Menu { layout: &layout, slots: &mut slots, carried: &mut carried, recipes: recipes.as_deref(), creative, drag: &mut drag, picked: None }.update_result();
             if slots[0] != before {
                 // Listeners read the result slot (CraftItemEvent#getCurrentItem).
                 self.store_menu_slots(id, kind.as_ref(), &slots);
@@ -863,6 +909,8 @@ impl Server {
             return;
         }
         let before = slots.clone();
+        // The item picked in the bundle clicked, if this is one.
+        let picked = usize::try_from(click.slot).ok().and_then(|i| self.picked_in_bundle(id, click.window_id, i, slots.get(i)?));
         let place = self.drop_place(id);
         let recipes = self.recipes.clone();
         // Taking a trade's result pays for it, one trade at a time.
@@ -878,13 +926,16 @@ impl Server {
             let Some(player) = self.players.get_mut(&id) else { return };
             let mut carried = std::mem::take(&mut player.carried);
             let mut drag = std::mem::take(&mut player.drag);
-            let mut menu = Menu { layout: &layout, slots: &mut slots, carried: &mut carried, recipes: recipes.as_deref(), creative, drag: &mut drag };
+            let mut menu = Menu { layout: &layout, slots: &mut slots, carried: &mut carried, recipes: recipes.as_deref(), creative, drag: &mut drag, picked };
             if kind.is_none() || matches!(kind, Some(MenuKind::CraftingTable)) {
                 menu.update_result();
             }
             let result = menu.click(Click { slot: click.slot, button: click.button, mode: click.mode });
             player.carried = carried;
             player.drag = drag;
+            if result.bundle.is_some() {
+                player.bundle_selection = None;
+            }
             self.store_menu_slots(id, kind.as_ref(), &slots);
             result
         };
@@ -968,6 +1019,9 @@ impl Server {
                     self.send_menu_contents(viewer);
                 }
             }
+        }
+        if let Some(sound) = result.bundle {
+            self.bundle_sound(id, sound);
         }
         // Last, when everything is in its place and paid for: these run plugins, which may
         // close the window or make the player leave.

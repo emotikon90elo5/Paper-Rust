@@ -510,6 +510,10 @@ fn matches(recipe: &CraftingRecipe, grid: &[Slot], size: usize) -> Option<ItemSt
             } else {
                 return None;
             };
+            // Dyeing something the colour it is already makes nothing.
+            if result.count == 1 && source.0.as_ref().is_some_and(|s| s.item == result.item) {
+                return None;
+            }
             let mut out = result.clone();
             if let Some(src) = &source.0 {
                 out.added = src.added.clone();
