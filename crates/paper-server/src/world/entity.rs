@@ -367,6 +367,8 @@ pub struct MobBrain {
     pub target_changed: i64,
     /// A path its AI asked for this tick, found when it moves (see `mobs::travel`).
     pub path_request: Option<PathRequest>,
+    /// The node of its path it last left (vanilla's `Path.getPreviousNode`).
+    pub last_node: Option<(i32, i32, i32)>,
     /// Cats: resting on the bed their owner sleeps in.
     pub rest: Option<CatRest>,
 }
@@ -391,6 +393,8 @@ pub struct PathRequest {
     pub to: (i32, i32, i32),
     pub height: i32,
     pub max_nodes: usize,
+    /// The doors the path may lead through (see `server::doors`).
+    pub doors: u8,
 }
 
 /// A mob.
@@ -432,6 +436,8 @@ pub struct Mob {
     pub carried: Option<u32>,
     pub creepy: bool,
     pub stared_at: bool,
+    /// Zombies: whether it breaks wooden doors on hard (`CanBreakDoors`).
+    pub can_break_doors: bool,
     /// Tamed animals (wolves, cats, parrots, horses): whether tamed, the owner, whether told
     /// to sit, the collar colour (dye id) and a horse's temper (taming progress).
     pub tamed: bool,

@@ -1531,6 +1531,12 @@ public final class HostEvents {
                 event.callEvent();
                 yield Values.of("cancelled", event.isCancelled());
             }
+            case "event.entity_break_door" -> {
+                final org.bukkit.event.entity.EntityBreakDoorEvent event = new org.bukkit.event.entity.EntityBreakDoorEvent(
+                    (org.bukkit.entity.LivingEntity) io.papermc.paperrs.host.entity.Entities.of(this.server, Values.map(args.get("entity"))), this.block(args), org.bukkit.Material.AIR.createBlockData());
+                event.callEvent();
+                yield Values.of("cancelled", event.isCancelled());
+            }
             case "event.block_flows" -> {
                 // Fluids flowing from a block towards a face, one BlockFromToEvent each.
                 final World world = this.server.getWorld(Values.str(args, "world"));
