@@ -247,6 +247,9 @@ fn grow_to(level: &mut Level, state: u32, pos: BlockPos, age: i32) {
 
 /// A random tick (`randomTick`) of any block. Returns quickly for blocks that do nothing.
 pub fn random_tick(level: &mut Level, state: u32, pos: BlockPos) {
+    if super::copper::random_tick(level, state, pos) {
+        return;
+    }
     match super::kind(state) {
         Kind::Crop => {
             // Beetroots grow at a third of the speed.

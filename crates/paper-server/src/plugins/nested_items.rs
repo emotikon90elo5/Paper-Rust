@@ -29,7 +29,7 @@ pub(crate) fn read_container(data: &[u8]) -> Result<Vec<Slot>> {
     Ok(slots)
 }
 
-fn write_container(slots: &[Slot]) -> Vec<u8> {
+pub(crate) fn write_container(slots: &[Slot]) -> Vec<u8> {
     let mut out = Vec::new();
     out.put_varint(slots.len() as i32);
     for slot in slots {

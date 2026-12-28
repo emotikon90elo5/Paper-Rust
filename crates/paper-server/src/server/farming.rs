@@ -70,6 +70,10 @@ impl Server {
         if block.ends_with("copper_golem_statue") && self.use_on_golem_statue(id, slot, world, pos, state, item) {
             return true;
         }
+        // Honeycomb waxes a copper chest; an axe scrapes it.
+        if crate::world::block_updates::copper::is_copper_chest(state) && (item == "minecraft:honeycomb" || in_item_tag(stack.item, "minecraft:axes")) {
+            return self.wax_or_scrape(id, slot, world, pos, state, item == "minecraft:honeycomb");
+        }
         // A water bottle turns dirt into mud (`PotionItem.useOn`).
         if item == "minecraft:potion" && face != 0 && in_block_tag(state, "minecraft:convertible_to_mud") && super::effects::potion_of(&stack).as_deref() == Some("minecraft:water") {
             self.play_sound(world, at, "minecraft:entity.generic.splash", category::BLOCKS, 1.0, 1.0, None);
@@ -135,7 +139,7 @@ impl Server {
         true
     }
 
-    fn consume_held(&mut self, id: i32, slot: usize) {
+    pub(super) fn consume_held(&mut self, id: i32, slot: usize) {
         let Some(p) = self.players.get(&id) else { return };
         let mut stack = p.inventory[slot].clone();
         if let Some(s) = stack.0.as_mut() {

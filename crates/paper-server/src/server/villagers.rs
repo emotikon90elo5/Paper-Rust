@@ -680,7 +680,7 @@ impl Server {
         let Some((kind, mut slots)) = self.menu_slots(player) else { return };
         let layout = Layout::merchant();
         let (mut no_carry, mut drag) = (Slot::EMPTY, super::menu::Drag::default());
-        let mut engine = super::menu::Menu { layout: &layout, slots: &mut slots, carried: &mut no_carry, recipes: None, creative: false, drag: &mut drag };
+        let mut engine = super::menu::Menu { layout: &layout, slots: &mut slots, carried: &mut no_carry, recipes: None, creative: false, picked: None, drag: &mut drag };
         let mut cleared = true;
         for i in 0..2 {
             let mut item = std::mem::take(&mut engine.slots[i]);

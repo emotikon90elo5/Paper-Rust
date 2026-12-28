@@ -360,6 +360,13 @@ pub fn block_entity_type(block: &str) -> Option<String> {
     paper_data::registries::id("minecraft:block_entity_type", &ty).map(|_| ty)
 }
 
+/// Whether a block entity stays when `old` becomes `new`: the same block, or one copper
+/// chest turning into another (`shouldChangedStateKeepBlockEntity`).
+pub fn keeps_block_entity(old: u32, new: u32) -> bool {
+    use super::block_updates::copper::is_copper_chest;
+    blocks::block_id_of_state(old) == blocks::block_id_of_state(new) || is_copper_chest(old) && is_copper_chest(new)
+}
+
 fn motion_blocking(state: u32) -> bool {
     blocks::flags(state) & (blocks::FLAG_COLLISION | blocks::FLAG_FLUID) != 0
 }
@@ -428,7 +435,7 @@ impl Chunk {
         }
         let old = Arc::make_mut(section).set(x, rel & 15, z, state);
         self.update_heightmaps(x, rel, z, state);
-        if blocks::flags(old) & blocks::FLAG_BLOCK_ENTITY != 0 && blocks::block_id_of_state(old) != blocks::block_id_of_state(state) {
+        if blocks::flags(old) & blocks::FLAG_BLOCK_ENTITY != 0 && !keeps_block_entity(old, state) {
             self.block_entities.remove(&(y, z as u8, x as u8));
         }
         // A new block with a block entity gets an empty one (whose type is named like the

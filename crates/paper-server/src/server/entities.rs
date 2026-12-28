@@ -170,9 +170,27 @@ impl Server {
         }
     }
 
+    /// [`Self::drop_block_loot`] for a block already gone, whose block entity was
+    /// `block_entity`.
+    pub(super) fn drop_block_loot_of(&mut self, world: usize, pos: BlockPos, state: u32, tool: Option<&Slot>, block_entity: Option<&paper_nbt::Compound>) {
+        if paper_data::physics::requires_correct_tool(state) && !tool.is_some_and(|t| self.tool_is_correct(t, state)) {
+            return;
+        }
+        let mut drops = self.block_loot(state, tool, None);
+        self.copy_block_entity_to_drops(state, block_entity, &mut drops);
+        for stack in drops {
+            self.pop_resource(world, pos, stack);
+        }
+    }
+
     /// Drops what a block's loot table yields with `tool`, whatever tool the block needs.
     pub fn roll_block_loot(&mut self, world: usize, pos: BlockPos, state: u32, tool: Option<&Slot>, explosion_radius: Option<f32>) {
-        for stack in self.block_loot(state, tool, explosion_radius) {
+        let mut drops = self.block_loot(state, tool, explosion_radius);
+        // What the block entity gives the block's item, if the block is still there.
+        if self.worlds[world].block_at(pos.x, pos.y, pos.z).is_some_and(|s| blocks::block_id_of_state(s) == blocks::block_id_of_state(state)) {
+            self.copy_block_entity_to_drops(state, self.block_entity_data(world, pos), &mut drops);
+        }
+        for stack in drops {
             self.pop_resource(world, pos, stack);
         }
     }
@@ -401,6 +419,8 @@ impl Server {
             e.flags.freeze_ticks = (e.flags.freeze_ticks - 2).max(0);
             e.metadata_dirty = true;
         }
+        // An item burnt this tick, for what it held.
+        let mut burnt = None;
         match &mut e.kind {
             EntityKind::Item { pickup_delay, .. } => {
                 if *pickup_delay > 0 && *pickup_delay != 32767 {
@@ -410,8 +430,11 @@ impl Server {
                 let feet = w.block_at(e.pos.x.floor() as i32, e.pos.y.floor() as i32, e.pos.z.floor() as i32).unwrap_or(blocks::AIR);
                 let in_water = blocks::block_of_state(feet).name == "minecraft:water" || blocks::property(feet, "waterlogged") == Some("true");
                 let in_lava = blocks::block_of_state(feet).name == "minecraft:lava";
-                if in_lava && !items_fire_resistant(&e) {
+                if in_lava && !e.removed && !items_fire_resistant(&e) {
                     e.removed = true;
+                    if let EntityKind::Item { stack: Slot(Some(s)), .. } = &e.kind {
+                        burnt = Some((e.pos, s.clone()));
+                    }
                 }
                 if in_water {
                     // Float up, as vanilla's setUnderwaterMovement does.
@@ -618,6 +641,9 @@ impl Server {
         let despawning = matches!(e.kind, EntityKind::Item { .. }) && !e.removed && e.age >= ITEM_LIFETIME;
         self.worlds[world].entities.insert(id, e);
         self.worlds[world].reindex_entity(id);
+        if let Some((at, stack)) = burnt {
+            self.spill_item(world, at, &stack);
+        }
         // An old item goes unless plugins keep it, which makes it young again
         // (`ItemDespawnEvent`).
         if despawning {

@@ -125,6 +125,7 @@ impl Server {
             last_hurt: 0.0,
             dead: false,
             using_item: None,
+            bundle_selection: None,
             last_swing: 0,
             xp_level: 0,
             xp_progress: 0.0,

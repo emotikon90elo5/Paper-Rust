@@ -95,7 +95,10 @@ fn placement_state(block: &'static paper_data::BlockInfo, face: usize, cursor_y:
     }
     if let Some((_, values)) = block.properties.iter().find(|(p, _)| *p == "facing") {
         let vertical_ok = values.contains(&"up");
-        let facing = if name.contains("wall_") || name.ends_with("ladder") || name.ends_with("_button") || name.ends_with("lever") || name.ends_with("tripwire_hook") {
+        let facing = if name.ends_with("shulker_box") {
+            // Opens away from the clicked face.
+            face_name
+        } else if name.contains("wall_") || name.ends_with("ladder") || name.ends_with("_button") || name.ends_with("lever") || name.ends_with("tripwire_hook") {
             // Attached to the clicked block: points away from it.
             if face >= 2 || vertical_ok {
                 face_name
@@ -151,6 +154,7 @@ impl Server {
             Serverbound::MovePlayerRot(p) => self.handle_move(id, None, Some((p.yaw, p.pitch)), p.flags),
             Serverbound::MovePlayerStatusOnly(p) => self.handle_move(id, None, None, p.flags),
             Serverbound::KeepAlive(p) => self.handle_keep_alive(id, p.id),
+            Serverbound::SelectBundleItem(p) => self.handle_select_bundle_item(id, p.slot_id, p.selected_item_index),
             Serverbound::ChunkBatchReceived(p) => self.handle_chunk_batch_received(id, p.chunks_per_tick),
             Serverbound::PingRequest(p) => player.conn.send(&play::PongResponse { payload: p.payload }),
             Serverbound::PlayerLoaded => self.mark_client_loaded(id, false),
@@ -560,10 +564,12 @@ impl Server {
         let asks = outcome.drop_items && (events::listens(self, "BlockDropItemEvent") || events::listens(self, "event.block_drop_items"));
         let tile = if asks { crate::plugins::api::tile_value(self, world, pos) } else { paper_bridge::Value::Null };
         let held_back = (asks || !outcome.drop_items).then(|| self.captured_drops.replace(Vec::new()));
+        // What the block held, for its drop (removing it forgets that).
+        let block_entity = self.block_entity_data(world, pos).cloned();
         // Block updates: neighbours react, a waterlogged block leaves its water.
         let removed = self.player_destroy_block(world, pos, id);
         if removed {
-            self.after_player_broke_block(id, world, pos, old, outcome.drop_items);
+            self.after_player_broke_block(id, world, pos, old, outcome.drop_items, block_entity);
         }
         if let Some(outer) = held_back {
             let drops = std::mem::replace(&mut self.captured_drops, outer).unwrap_or_default();

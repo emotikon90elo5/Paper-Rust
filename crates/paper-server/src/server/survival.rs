@@ -1457,6 +1457,12 @@ impl Server {
             self.boost_ridden(id, hand);
             return;
         }
+        // A bundle in the hand throws out what it holds.
+        if super::bundles::is_bundle(&stack) {
+            p.using_item = Some((hand as u8, super::bundles::USE_TICKS));
+            p.metadata_dirty = true;
+            return;
+        }
         if let Some(seconds) = data.consume_seconds {
             let can_eat = match &data.food {
                 Some(food) => p.game_mode == GameMode::Creative || food.can_always_eat || p.food < 20,
@@ -1507,6 +1513,10 @@ impl Server {
             return;
         };
         let data = item_data::by_id(stack.item as u32);
+        if super::bundles::is_bundle(&stack) {
+            self.tick_using_bundle(id, hand, remaining);
+            return;
+        }
         let Some(seconds) = data.consume_seconds else {
             // Bows and other held items just count up; a charging crossbow makes its sounds.
             p.using_item = Some((hand, remaining - 1));

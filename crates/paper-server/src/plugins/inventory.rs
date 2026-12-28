@@ -310,6 +310,7 @@ pub fn container_value(server: &Server, world: usize, positions: &[BlockPos], en
         ContainerBlock::Dispenser => (block_inventory_type(paper_data::blocks::block_of_state(state).name), 9),
         ContainerBlock::BrewingStand => ("BREWING", 5),
         ContainerBlock::Crafter => ("CRAFTER", 9),
+        ContainerBlock::ShulkerBox => ("SHULKER_BOX", 27),
         ContainerBlock::EnderChest | ContainerBlock::CraftingTable | ContainerBlock::EnchantingTable | ContainerBlock::Anvil | ContainerBlock::Stonecutter | ContainerBlock::SmithingTable | ContainerBlock::Grindstone | ContainerBlock::Loom => return Value::Null,
     };
     let inv = InvRef::Block { world, positions: positions.to_vec() };
@@ -319,6 +320,7 @@ pub fn container_value(server: &Server, world: usize, positions: &[BlockPos], en
 fn block_inventory_type(block: &str) -> &'static str {
     match block {
         "minecraft:barrel" => "BARREL",
+        name if name.ends_with("shulker_box") => "SHULKER_BOX",
         "minecraft:hopper" => "HOPPER",
         "minecraft:dispenser" => "DISPENSER",
         "minecraft:dropper" => "DROPPER",
